@@ -25,6 +25,22 @@ function makePosition(fen) {
 	return newPosition;
 }
 
-// Example usage
-const position1 = makePosition('r1bqkb1r/pppppppp/8/8/3Pn3/4P3/PPP2PPP/RNBQKBNR w KQkq - 1 5');
-console.log(position1);
+const chess = new Chess();
+
+function dfs(depth, maxDepth) {
+	if (depth === maxDepth) {
+		// Process the position here, e.g., store it or print it
+		// console.log(chess.fen());
+		return;
+	}
+
+	const moves = chess.moves();
+	for (let i = 0; i < moves.length; i++) {
+		chess.move(moves[i]);
+		dfs(depth + 1, maxDepth);
+		chess.undo();
+	}
+}
+
+// Start the DFS
+dfs(0, 8); // Depth 8 since each move consists of a move from each player
