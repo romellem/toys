@@ -3,6 +3,7 @@
   "version": "0.0.1",
   "description": "Small programs / web-apps that I make with the help of AI / LLMs.",
   "main": "index.js",
+  "type": "module",
   "private": true,
   "dependencies": {
     "chess.js": "^1.0.0-beta.6"
