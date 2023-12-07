@@ -1,0 +1,20 @@
+{
+  "name": "chatgpt-toy-apps",
+  "version": "0.0.1",
+  "description": "Small programs / web-apps that I make with the help of AI / LLMs.",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "chess.js": "^1.0.0-beta.6"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/romellem/toys.git"
+  },
+  "author": "romellem <romellem.git@gmail.com>",
+  "license": "GNU GPL V3.0",
+  "homepage": "https://github.com/romellem/toys"
+}
