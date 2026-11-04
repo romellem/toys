@@ -11,7 +11,7 @@ export class JaggedResultView extends LitElement {
 	static properties = {
 		scene: { attribute: false },
 		selectedId: { attribute: false },
-		_zoom: { state: true },
+		zoom: { attribute: false }, // 'fit' | 'full'
 		_box: { state: true },
 		_dragging: { state: true },
 	};
@@ -134,7 +134,7 @@ export class JaggedResultView extends LitElement {
 		super();
 		this.scene = null;
 		this.selectedId = null;
-		this._zoom = 'fit';
+		this.zoom = 'fit';
 		this._box = { w: 0, h: 0 };
 		this._dragging = null;
 		this._z = 1;
@@ -172,9 +172,8 @@ export class JaggedResultView extends LitElement {
 		const vert = this.scene.stack === 'vertical';
 		const bw = Math.max(40, this._box.w - 32 - (vert ? 0 : 22));
 		const bh = Math.max(40, this._box.h - 32 - (vert ? 22 : 0));
-		if (this._zoom === '100') return 1;
-		if (this._zoom === 'fit') return Math.min(bw / W, bh / H, 1);
-		return Math.min(vert ? bw / W : bh / H, 1);
+		if (this.zoom === 'full') return 1;
+		return Math.min(bw / W, bh / H, 1);
 	}
 
 	updated(changed) {
@@ -217,14 +216,11 @@ export class JaggedResultView extends LitElement {
 			<div class="bar">
 				<span class="title">Result</span>
 				<span class="meta"
-					>${W} × ${H}px${sc.cuts.length ? ` · ${removed >= 0 ? '−' : '+'}${Math.abs(removed).toLocaleString()}px` : ''} ·
-					drag a seam to move it</span
+					>${W.toLocaleString()} × ${H.toLocaleString()} px${sc.cuts.length
+						? ` · ${removed >= 0 ? '−' : '+'}${Math.abs(removed).toLocaleString()} px`
+						: ''}</span
 				>
-				<select @change=${(e) => (this._zoom = e.target.value)} title="Zoom">
-					<option value="fit" ?selected=${this._zoom === 'fit'}>Fit all</option>
-					<option value="cross" ?selected=${this._zoom === 'cross'}>Fit ${vert ? 'width' : 'height'}</option>
-					<option value="100" ?selected=${this._zoom === '100'}>100%</option>
-				</select>
+				<span class="zoom-pct" title="Zoom">${Math.round(z * 100)}%</span>
 			</div>
 			<div class="scroller">
 				<div class="frame" style=${vert ? 'padding-bottom:22px' : 'padding-right:22px'}>

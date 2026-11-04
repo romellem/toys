@@ -23,6 +23,14 @@
 			body {
 				margin: 0;
 				height: 100%;
+				overflow: hidden;
+			}
+			/* Phones get a stacked layout, so let the page scroll there. */
+			@media (max-width: 760px) {
+				html,
+				body {
+					overflow: auto;
+				}
 			}
 			body {
 				font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;

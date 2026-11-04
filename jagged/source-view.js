@@ -8,7 +8,7 @@ export class JaggedSourceView extends LitElement {
 	static properties = {
 		scene: { attribute: false },
 		selectedId: { attribute: false },
-		_zoom: { state: true },
+		zoom: { attribute: false }, // 'fit' | 'full'
 		_box: { state: true },
 		_dragging: { state: true },
 	};
@@ -61,26 +61,36 @@ export class JaggedSourceView extends LitElement {
 				touch-action: none;
 				transition: r 0.1s;
 			}
-			.cut.sel .edge,
+			.cut:not(.sel) .band-tint {
+				fill: rgb(239 68 68 / 0.14);
+			}
+			.cut.sel .edge {
+				stroke-width: 2;
+			}
 			.cut.sel .line {
-				stroke: var(--accent);
+				stroke-dasharray: none;
+				stroke-width: 1.5;
 			}
 			.cut.sel .knob {
-				stroke: var(--accent);
+				fill: rgb(220 38 38);
+				stroke: #fff;
 			}
-			.cut.sel .band-tint {
-				fill: color-mix(in srgb, var(--accent) 22%, transparent);
-			}
-			.label {
-				font: 600 12px system-ui, sans-serif;
-				fill: #fff;
-				paint-order: stroke;
-				stroke: rgb(0 0 0 / 0.65);
-				stroke-width: 3px;
-				stroke-linejoin: round;
-				text-anchor: middle;
-				dominant-baseline: middle;
+			.pill {
 				pointer-events: none;
+			}
+			.pill rect {
+				fill: rgb(220 38 38);
+				stroke: #fff;
+				stroke-width: 1.5;
+			}
+			.cut:not(.sel) .pill rect {
+				fill: rgb(220 38 38 / 0.8);
+			}
+			.pill text {
+				font: 600 12px system-ui, -apple-system, sans-serif;
+				fill: #fff;
+				text-anchor: middle;
+				dominant-baseline: central;
 			}
 			.boundary {
 				stroke: var(--accent);
@@ -100,7 +110,7 @@ export class JaggedSourceView extends LitElement {
 		super();
 		this.scene = null;
 		this.selectedId = null;
-		this._zoom = 'cross';
+		this.zoom = 'fit';
 		this._box = { w: 0, h: 0 };
 		this._dragging = null;
 		this._z = 1;
@@ -137,9 +147,8 @@ export class JaggedSourceView extends LitElement {
 	_computeZoom(W, H) {
 		const bw = Math.max(40, this._box.w - 32);
 		const bh = Math.max(40, this._box.h - 32);
-		if (this._zoom === '100') return 1;
-		if (this._zoom === 'fit') return Math.min(bw / W, bh / H, 1);
-		return Math.min(this.scene.stack === 'vertical' ? bw / W : bh / H, 1);
+		if (this.zoom === 'full') return 1;
+		return Math.min(bw / W, bh / H, 1);
 	}
 
 	render() {
@@ -153,20 +162,16 @@ export class JaggedSourceView extends LitElement {
 		return html`
 			<div class="bar">
 				<span class="title">Source</span>
-				<span class="meta">${W} × ${H}px · drag a band to move it, drag its edges to resize</span>
-				<select @change=${(e) => (this._zoom = e.target.value)} title="Zoom">
-					<option value="cross" ?selected=${this._zoom === 'cross'}>Fit ${stack === 'vertical' ? 'width' : 'height'}</option>
-					<option value="fit" ?selected=${this._zoom === 'fit'}>Fit all</option>
-					<option value="100" ?selected=${this._zoom === '100'}>100%</option>
-				</select>
+				<span class="meta">${W.toLocaleString()} × ${H.toLocaleString()} px</span>
+				<span class="zoom-pct" title="Zoom">${Math.round(z * 100)}%</span>
 			</div>
 			<div class="scroller">
 				<div class="stage" style="width:${W * z}px;height:${H * z}px">
 					<svg width=${W * z} height=${H * z} viewBox="0 0 ${W * z} ${H * z}">
 						<defs>
 							<pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-								<rect width="8" height="8" fill="rgb(0 0 0 / 0.08)"></rect>
-								<line x1="0" y1="0" x2="0" y2="8" stroke="rgb(220 38 38 / 0.45)" stroke-width="3"></line>
+								<rect width="8" height="8" fill="rgba(0,0,0,0.06)"></rect>
+								<line x1="0" y1="0" x2="0" y2="8" stroke="rgba(220,38,38,0.4)" stroke-width="3"></line>
 							</pattern>
 						</defs>
 						${layout.items.map((it) => {
@@ -215,6 +220,9 @@ export class JaggedSourceView extends LitElement {
 		const [bx, by] = toXY(stack, uc, c.b);
 		const [lx, ly] = toXY(stack, uc, (c.a + c.b) / 2);
 		const removed = c.b - c.a;
+		const pillText = `✂ ${removed.toLocaleString()} px removed`;
+		// Rough text width; good enough to size the background pill.
+		const pillW = pillText.length * 6.6 + 18;
 
 		return svg`
 			<g class="cut ${sel ? 'sel' : ''}">
@@ -228,7 +236,10 @@ export class JaggedSourceView extends LitElement {
 				<circle class="knob" cx=${ax * z} cy=${ay * z} r="6" style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'a')}></circle>
 				<polyline class="hit" points=${line(c.b)} style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'b')}></polyline>
 				<circle class="knob" cx=${bx * z} cy=${by * z} r="6" style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'b')}></circle>
-				<text class="label" x=${lx * z} y=${ly * z}>✂ ${removed.toLocaleString()} px</text>
+				<g class="pill" transform="translate(${lx * z} ${ly * z})">
+					<rect x=${-pillW / 2} y="-11" width=${pillW} height="22" rx="11"></rect>
+					<text>${pillText}</text>
+				</g>
 			</g>
 		`;
 	}

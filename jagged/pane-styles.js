@@ -13,7 +13,7 @@ export const paneStyles = css`
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		height: 40px;
+		height: 32px;
 		padding: 0 12px;
 		flex: none;
 		border-bottom: 1px solid var(--line);
@@ -31,14 +31,14 @@ export const paneStyles = css`
 		flex: 1;
 		min-width: 0;
 	}
-	select {
-		font: inherit;
-		font-size: 12px;
-		padding: 3px 6px;
-		border-radius: 6px;
+	.zoom-pct {
+		flex: none;
+		color: var(--muted);
+		font-size: 11px;
+		font-variant-numeric: tabular-nums;
 		border: 1px solid var(--line);
-		background: var(--input-bg);
-		color: inherit;
+		border-radius: 999px;
+		padding: 1px 7px;
 	}
 	.scroller {
 		flex: 1;

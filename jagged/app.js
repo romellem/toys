@@ -40,6 +40,7 @@ const DEFAULTS = {
 	format: 'png',
 	quality: 92,
 	exportScale: 1,
+	zoom: 'fit', // 'fit' | 'full'
 };
 
 const SWATCHES = ['#ffffff', '#e9ecef', '#adb5bd', '#343a40', '#000000'];
@@ -450,9 +451,9 @@ class JaggedApp extends LitElement {
 		`;
 	}
 
-	_seg(options, value, onPick) {
+	_seg(options, value, onPick, cls = '') {
 		return html`
-			<div class="seg">
+			<div class="seg ${cls}">
 				${options.map(
 					([val, label, title]) =>
 						html`<button class=${val === value ? 'on' : ''} title=${title || label} @click=${() => onPick(val)}>
@@ -466,38 +467,24 @@ class JaggedApp extends LitElement {
 	render() {
 		const scene = this._scene;
 		return html`
-			<aside class="sidebar">
-				<header class="brand">
-					<h1>
+			<div class="app">
+				<aside class="sidebar">
+					<header class="brand">
 						<svg viewBox="0 0 32 32" aria-hidden="true">
 							<path d="M3 3h26v10l-4.3 4-4.4-4-4.3 4-4.4-4-4.3 4-4.3-4z" fill="currentColor"></path>
 							<path d="M3 29h26v-7l-4.3 4-4.4-4-4.3 4-4.4-4-4.3 4-4.3-4z" fill="currentColor" opacity=".55"></path>
 						</svg>
-						jagged
-					</h1>
-					<p>Cut the boring middle out of a screenshot.</p>
-				</header>
-				${this._renderImages()} ${this._renderDirection()} ${this._renderEdge()} ${this._renderGap()}
-				${this._renderShadow()} ${this._renderCuts()} ${this._renderExport()}
-			</aside>
-			<main class=${scene && scene.stack === 'horizontal' ? 'rows' : 'cols'}>
-				${scene
-					? html`
-							<jagged-source-view
-								.scene=${scene}
-								.selectedId=${this.selectedCut}
-								@cut-change=${this._onCutChange}
-								@cut-select=${(e) => (this.selectedCut = e.detail.id)}
-							></jagged-source-view>
-							<jagged-result-view
-								.scene=${scene}
-								.selectedId=${this.selectedCut}
-								@cut-change=${this._onCutChange}
-								@cut-select=${(e) => (this.selectedCut = e.detail.id)}
-							></jagged-result-view>
-						`
-					: this._renderEmpty()}
-			</main>
+						<h1>jagged</h1>
+						<p>Cut the middle out of screenshots</p>
+					</header>
+					<div class="controls">
+						${this._renderImages()} ${this._renderCut()} ${this._renderEdge()} ${this._renderGap()}
+						${this._renderShadow()}
+					</div>
+					${this._renderExport()}
+				</aside>
+				<main class="workspace">${scene ? this._renderWorkspace(scene) : this._renderEmpty()}</main>
+			</div>
 			<input
 				id="file"
 				type="file"
@@ -511,6 +498,45 @@ class JaggedApp extends LitElement {
 			/>
 			${this.dragOver ? html`<div class="drop-overlay"><div>Drop images to add them</div></div>` : nothing}
 			${this.toast ? html`<div class="toast" role="status">${this.toast}</div>` : nothing}
+		`;
+	}
+
+	_renderWorkspace(scene) {
+		const s = this.settings;
+		const vert = scene.stack === 'vertical';
+		const onSelect = (e) => (this.selectedCut = e.detail.id);
+		return html`
+			<div class="toolbar">
+				${this._seg(
+					[
+						['fit', 'Shrink to fit', 'Shrink the images so they fit in the window'],
+						['full', 'Full size', 'Show the images at full size and scroll around them'],
+					],
+					s.zoom,
+					(v) => this._patch({ zoom: v }),
+					'zoom',
+				)}
+				<span class="tip">
+					Drag the red band in <b>Source</b> or the seam in <b>Result</b> to move a cut. Drag the band edges, or the
+					result's ${vert ? 'bottom' : 'right'} edge, to change how much is cut out.
+				</span>
+			</div>
+			<div class="panes ${vert ? 'cols' : 'rows'}">
+				<jagged-source-view
+					.scene=${scene}
+					.selectedId=${this.selectedCut}
+					.zoom=${s.zoom}
+					@cut-change=${this._onCutChange}
+					@cut-select=${onSelect}
+				></jagged-source-view>
+				<jagged-result-view
+					.scene=${scene}
+					.selectedId=${this.selectedCut}
+					.zoom=${s.zoom}
+					@cut-change=${this._onCutChange}
+					@cut-select=${onSelect}
+				></jagged-result-view>
+			</div>
 		`;
 	}
 
@@ -541,8 +567,20 @@ class JaggedApp extends LitElement {
 		return html`
 			<section>
 				<h2>
-					Images
-					${n ? html`<button class="link" @click=${this._clearImages}>Clear</button>` : nothing}
+					<span>Images</span>
+					<span class="h-actions">
+						${n
+							? html`<button
+									class="link"
+									title="Add more images (you can also paste or drop them)"
+									@click=${this._pick}
+									?disabled=${this.busy}
+								>
+									+ Add
+								</button>`
+							: nothing}
+						${n ? html`<button class="link muted" @click=${this._clearImages}>Clear</button>` : nothing}
+					</span>
 				</h2>
 				${n
 					? html`<div class="images">
@@ -556,30 +594,33 @@ class JaggedApp extends LitElement {
 											<div class="img-name" title=${im.name}>${im.name}</div>
 											<div class="img-dims">${im.width} × ${im.height}</div>
 										</div>
-										<div class="img-actions">
-											<button class="icon" ?disabled=${i === 0} title="Move earlier" @click=${() => this._moveImage(i, -1)}>
-												${vert ? '↑' : '←'}
-											</button>
-											<button class="icon" ?disabled=${i === n - 1} title="Move later" @click=${() => this._moveImage(i, 1)}>
-												${vert ? '↓' : '→'}
-											</button>
-											<button class="icon danger" title="Remove" @click=${() => this._removeImage(im.id)}>✕</button>
-										</div>
+										${n > 1
+											? html`
+													<button class="icon" ?disabled=${i === 0} title="Move earlier" @click=${() => this._moveImage(i, -1)}>
+														${vert ? '↑' : '←'}
+													</button>
+													<button class="icon" ?disabled=${i === n - 1} title="Move later" @click=${() => this._moveImage(i, 1)}>
+														${vert ? '↓' : '→'}
+													</button>
+												`
+											: nothing}
+										<button class="icon danger" title="Remove" @click=${() => this._removeImage(im.id)}>✕</button>
 									</div>
 								`,
 							)}
 						</div>`
-					: nothing}
-				<div class="btn-row">
-					<button @click=${this._pick} ?disabled=${this.busy}>${n ? 'Add more…' : 'Add images…'}</button>
-					${n ? nothing : html`<button @click=${this._sample}>Try a sample</button>`}
-				</div>
-				<p class="hint">Or paste (⌘V) / drop files anywhere. Images are joined end to end in this order.</p>
+					: html`
+							<div class="btn-row">
+								<button class="primary" @click=${this._pick} ?disabled=${this.busy}>Add images…</button>
+								<button @click=${this._sample}>Try a sample</button>
+							</div>
+						`}
+				${n ? nothing : html`<p class="hint">Or paste (⌘V) / drop files anywhere. Several images are joined end to end.</p>`}
 				${n > 1
 					? html`
 							<label class="check">
 								<input type="checkbox" .checked=${live(s.matchSize)} @change=${(e) => this._patch({ matchSize: e.target.checked })} />
-								Scale images to the same ${vert ? 'width' : 'height'}
+								Scale to the same ${vert ? 'width' : 'height'}
 							</label>
 							${s.matchSize
 								? nothing
@@ -601,15 +642,21 @@ class JaggedApp extends LitElement {
 		`;
 	}
 
-	_renderDirection() {
+	_renderCut() {
 		const s = this.settings;
+		const scene = this._scene;
+		const vert = scene ? scene.stack === 'vertical' : this._stack === 'vertical';
+		const cuts = scene ? scene.cuts : [];
 		return html`
 			<section>
-				<h2>Cut direction</h2>
+				<h2>
+					<span>Cut</span>
+					${scene ? html`<button class="link" @click=${this._addCut}>+ Add cut</button>` : nothing}
+				</h2>
 				${this._seg(
 					[
-						['horizontal', '— Horizontal', 'Cut across: removes a vertical slice'],
-						['vertical', '| Vertical', 'Cut top to bottom: removes a horizontal slice'],
+						['horizontal', '— Horizontal', 'Cut across the image: removes a vertical slice'],
+						['vertical', '| Vertical', 'Cut from top to bottom: removes a horizontal slice'],
 						['custom', '⟋ Angle', 'Cut at a custom angle'],
 					],
 					s.axisMode,
@@ -618,10 +665,58 @@ class JaggedApp extends LitElement {
 				${s.axisMode === 'custom'
 					? html`
 							${this._range('Angle', 'customAngle', -90, 90, { unit: '°' })}
-							<p class="hint">
-								0° is flat, 90° is upright. Within 45° of flat the cut removes rows; steeper angles remove columns (and
-								reset the cuts).
-							</p>
+							<p class="hint">Steeper than 45° cuts columns instead of rows (and resets the cuts).</p>
+						`
+					: nothing}
+				${cuts.length
+					? html`<div class="cuts">
+							${repeat(
+								cuts,
+								(c) => c.id,
+								(c, i) => html`
+									<div class="cut ${c.id === this.selectedCut ? 'sel' : ''}" @click=${() => (this.selectedCut = c.id)}>
+										<span class="cut-name">${i + 1}</span>
+										<input
+											type="number"
+											title="Cut starts at (px)"
+											.value=${live(String(c.a))}
+											@change=${(e) => (this._updateCut(c.id, 'a', Number(e.target.value), c.b), this.requestUpdate())}
+										/>
+										<span class="to">→</span>
+										<input
+											type="number"
+											title="Cut ends at (px)"
+											.value=${live(String(c.b))}
+											@change=${(e) => (this._updateCut(c.id, 'b', c.a, Number(e.target.value)), this.requestUpdate())}
+										/>
+										<span class="removed" title="Pixels removed">−${(c.b - c.a).toLocaleString()}</span>
+										<button
+											class="icon danger"
+											title="Remove cut"
+											@click=${(e) => (e.stopPropagation(), this._removeCut(c.id))}
+										>
+											✕
+										</button>
+									</div>
+								`,
+							)}
+						</div>`
+					: scene
+						? html`<p class="hint">No cuts, so the images are only joined together.</p>`
+						: nothing}
+				${cuts.length
+					? html`
+							<div class="row" title="Changing this grows or shrinks the selected cut">
+								<span class="lbl">Output ${vert ? 'height' : 'width'}</span>
+								<span class="num wide">
+									<input
+										type="number"
+										min="1"
+										.value=${live(String(scene.outLength))}
+										@change=${(e) => this._setOutputLength(Number(e.target.value))}
+									/><span class="unit">px</span>
+								</span>
+							</div>
 						`
 					: nothing}
 			</section>
@@ -631,15 +726,15 @@ class JaggedApp extends LitElement {
 	_renderEdge() {
 		const s = this.settings;
 		const custom = (patch) => this._patch({ ...patch, preset: 'custom' });
+		const current = PRESETS.find((p) => p.id === s.preset);
 		return html`
 			<section>
-				<h2>Edge</h2>
+				<h2><span>Edge</span><span class="h-note">${current ? current.label : 'Custom'}</span></h2>
 				<div class="presets">
 					${PRESETS.map(
 						(p) => html`
-							<button class="preset ${s.preset === p.id ? 'on' : ''}" title=${p.label} @click=${() => this._applyPreset(p)}>
+							<button class="preset ${s.preset === p.id ? 'on' : ''}" title=${p.label} aria-label=${p.label} @click=${() => this._applyPreset(p)}>
 								<svg viewBox="0 0 64 22" aria-hidden="true"><path d=${iconPath(p)}></path></svg>
-								<span>${p.label}</span>
 							</button>
 						`,
 					)}
@@ -665,15 +760,15 @@ class JaggedApp extends LitElement {
 		const s = this.settings;
 		return html`
 			<section>
-				<h2>Gap</h2>
+				<h2><span>Gap</span></h2>
 				${this._range('Size', 'gap', 0, 300)}
 				<div class="row">
 					<span class="lbl">Fill</span>
 					<input
 						type="color"
+						title="Custom color"
 						.value=${live(s.gapColor)}
-						?disabled=${s.gapTransparent}
-						@input=${(e) => this._patch({ gapColor: e.target.value })}
+						@input=${(e) => this._patch({ gapColor: e.target.value, gapTransparent: false })}
 					/>
 					<div class="swatches">
 						${SWATCHES.map(
@@ -686,14 +781,11 @@ class JaggedApp extends LitElement {
 						)}
 						<button
 							class="swatch clear ${s.gapTransparent ? 'on' : ''}"
-							title="Transparent (PNG only)"
+							title="Transparent (PNG only; JPG uses white)"
 							@click=${() => this._patch({ gapTransparent: !s.gapTransparent })}
 						></button>
 					</div>
 				</div>
-				${s.gapTransparent
-					? html`<p class="hint">Transparent gaps export as PNG. JPG has no transparency, so it uses white.</p>`
-					: nothing}
 			</section>
 		`;
 	}
@@ -703,88 +795,25 @@ class JaggedApp extends LitElement {
 		return html`
 			<section>
 				<h2>
-					<label class="check inline">
+					<label class="check">
 						<input type="checkbox" .checked=${live(s.shadow)} @change=${(e) => this._patch({ shadow: e.target.checked })} />
 						Drop shadow
 					</label>
+					${s.shadow
+						? html`<input
+								type="color"
+								class="mini"
+								title="Shadow color"
+								.value=${live(s.shadowColor)}
+								@input=${(e) => this._patch({ shadowColor: e.target.value })}
+							/>`
+						: nothing}
 				</h2>
 				${s.shadow
 					? html`
 							${this._range('Blur', 'shadowBlur', 0, 60)} ${this._range('Opacity', 'shadowOpacity', 0, 100, { unit: '%' })}
 							${this._range('Offset', 'shadowOffset', -30, 30)}
-							<div class="row">
-								<span class="lbl">Color</span>
-								<input type="color" .value=${live(s.shadowColor)} @input=${(e) => this._patch({ shadowColor: e.target.value })} />
-							</div>
-							${s.gap === 0 ? html`<p class="hint">The shadow shows in the gap, so set a gap size to see it.</p>` : nothing}
-						`
-					: nothing}
-			</section>
-		`;
-	}
-
-	_renderCuts() {
-		const scene = this._scene;
-		if (!scene) return nothing;
-		const vert = scene.stack === 'vertical';
-		const cuts = scene.cuts;
-		return html`
-			<section>
-				<h2>
-					Cuts
-					<button class="link" @click=${this._addCut}>+ Add cut</button>
-				</h2>
-				${cuts.length
-					? html`<div class="cuts">
-							${repeat(
-								cuts,
-								(c) => c.id,
-								(c, i) => html`
-									<div class="cut ${c.id === this.selectedCut ? 'sel' : ''}" @click=${() => (this.selectedCut = c.id)}>
-										<span class="cut-name">${i + 1}</span>
-										<input
-											type="number"
-											title="Cut starts at"
-											.value=${live(String(c.a))}
-											@change=${(e) => (this._updateCut(c.id, 'a', Number(e.target.value), c.b), this.requestUpdate())}
-										/>
-										<span class="to">→</span>
-										<input
-											type="number"
-											title="Cut ends at"
-											.value=${live(String(c.b))}
-											@change=${(e) => (this._updateCut(c.id, 'b', c.a, Number(e.target.value)), this.requestUpdate())}
-										/>
-										<span class="removed">−${(c.b - c.a).toLocaleString()}</span>
-										<button
-											class="icon danger"
-											title="Remove cut"
-											@click=${(e) => (e.stopPropagation(), this._removeCut(c.id))}
-										>
-											✕
-										</button>
-									</div>
-								`,
-							)}
-						</div>`
-					: html`<p class="hint">No cuts: the images are just joined together.</p>`}
-				${cuts.length
-					? html`
-							<div class="row">
-								<span class="lbl">Output ${vert ? 'height' : 'width'}</span>
-								<span class="num wide">
-									<input
-										type="number"
-										min="1"
-										.value=${live(String(scene.outLength))}
-										@change=${(e) => this._setOutputLength(Number(e.target.value))}
-									/><span class="unit">px</span>
-								</span>
-							</div>
-							<p class="hint">
-								Changing the output size grows or shrinks the selected cut. You can also drag the bands in the source,
-								or the seams and the far edge in the result.
-							</p>
+							${s.gap === 0 ? html`<p class="hint">The shadow falls into the gap, so it needs a gap to show.</p>` : nothing}
 						`
 					: nothing}
 			</section>
@@ -797,10 +826,8 @@ class JaggedApp extends LitElement {
 		const w = scene ? Math.round(scene.outWidth * s.exportScale) : 0;
 		const h = scene ? Math.round(scene.outHeight * s.exportScale) : 0;
 		return html`
-			<section class="export">
-				<h2>Export</h2>
+			<footer class="export">
 				<div class="row">
-					<span class="lbl">Format</span>
 					${this._seg(
 						[
 							['png', 'PNG'],
@@ -809,28 +836,25 @@ class JaggedApp extends LitElement {
 						s.format,
 						(v) => this._patch({ format: v }),
 					)}
-				</div>
-				${s.format === 'jpeg' ? this._range('Quality', 'quality', 40, 100, { unit: '%' }) : nothing}
-				<div class="row">
-					<span class="lbl">Scale</span>
 					${this._seg(
 						[
-							[0.5, '0.5×'],
-							[1, '1×'],
-							[2, '2×'],
+							[0.5, '0.5×', 'Export at half size'],
+							[1, '1×', 'Export at original size'],
+							[2, '2×', 'Export at double size'],
 						],
 						s.exportScale,
 						(v) => this._patch({ exportScale: v }),
 					)}
 				</div>
-				${scene ? html`<p class="hint size">${w.toLocaleString()} × ${h.toLocaleString()} px</p>` : nothing}
+				${s.format === 'jpeg' ? this._range('Quality', 'quality', 40, 100, { unit: '%' }) : nothing}
 				<div class="btn-row">
-					<button class="primary" ?disabled=${!scene || this.busy} @click=${this._download}>
+					<button class="primary download" ?disabled=${!scene || this.busy} @click=${this._download}>
 						Download ${s.format === 'jpeg' ? 'JPG' : 'PNG'}
+						${scene ? html`<span class="dims">${w.toLocaleString()} × ${h.toLocaleString()}</span>` : nothing}
 					</button>
-					<button ?disabled=${!scene} @click=${this._copy} title="Copy as PNG">Copy</button>
+					<button ?disabled=${!scene} @click=${this._copy} title="Copy to the clipboard as PNG">Copy</button>
 				</div>
-			</section>
+			</footer>
 		`;
 	}
 
@@ -839,7 +863,7 @@ class JaggedApp extends LitElement {
 			--accent: #4f46e5;
 			--bg: #f6f7f9;
 			--panel: #ffffff;
-			--pane-bg: #eef0f3;
+			--pane-bg: #eceef2;
 			--line: #dfe2e7;
 			--muted: #6b7280;
 			--text: #1f2328;
@@ -847,13 +871,10 @@ class JaggedApp extends LitElement {
 			--checker: #dde1e6;
 			--hover: #f1f3f6;
 
-			display: grid;
-			grid-template-columns: 320px minmax(0, 1fr);
-			height: 100vh;
+			display: block;
+			height: 100%;
 			color: var(--text);
-			background: var(--bg);
 			font-size: 13px;
-			position: relative;
 		}
 		@media (prefers-color-scheme: dark) {
 			:host {
@@ -873,45 +894,73 @@ class JaggedApp extends LitElement {
 			box-sizing: border-box;
 		}
 
-		/* Sidebar ------------------------------------------------------------ */
+		.app {
+			display: grid;
+			grid-template-columns: 340px minmax(0, 1fr);
+			height: 100%;
+			overflow: hidden;
+			background: var(--bg);
+		}
+
+		/* Left column: controls ------------------------------------------------ */
 		.sidebar {
+			display: flex;
+			flex-direction: column;
+			min-height: 0;
 			background: var(--panel);
 			border-right: 1px solid var(--line);
-			overflow-y: auto;
-			min-height: 0;
 		}
 		.brand {
-			padding: 16px 16px 12px;
-			border-bottom: 1px solid var(--line);
-		}
-		.brand h1 {
 			display: flex;
 			align-items: center;
 			gap: 8px;
+			padding: 12px 14px;
+			border-bottom: 1px solid var(--line);
+			flex: none;
+		}
+		.brand svg {
+			width: 22px;
+			height: 22px;
+			color: var(--accent);
+			flex: none;
+		}
+		.brand h1 {
 			margin: 0;
-			font-size: 20px;
+			font-size: 18px;
 			letter-spacing: -0.01em;
 		}
-		.brand h1 svg {
-			width: 24px;
-			height: 24px;
-			color: var(--accent);
-		}
 		.brand p {
-			margin: 4px 0 0;
+			margin: 0;
+			padding-top: 3px;
+			min-width: 0;
 			color: var(--muted);
+			font-size: 12px;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		.controls {
+			flex: 1;
+			min-height: 0;
+			overflow-y: auto;
+			overscroll-behavior: contain;
 		}
 		section {
-			padding: 14px 16px;
+			padding: 9px 14px 11px;
 			border-bottom: 1px solid var(--line);
 			display: flex;
 			flex-direction: column;
-			gap: 10px;
+			gap: 7px;
+		}
+		section:last-child {
+			border-bottom: 0;
 		}
 		section h2 {
 			display: flex;
 			align-items: center;
 			justify-content: space-between;
+			gap: 8px;
+			min-height: 20px;
 			margin: 0;
 			font-size: 11px;
 			font-weight: 700;
@@ -919,15 +968,21 @@ class JaggedApp extends LitElement {
 			text-transform: uppercase;
 			color: var(--muted);
 		}
+		.h-actions {
+			display: flex;
+			gap: 12px;
+		}
+		.h-note {
+			font-weight: 600;
+			letter-spacing: 0;
+			text-transform: none;
+			color: var(--accent);
+		}
 		.hint {
 			margin: 0;
 			color: var(--muted);
-			font-size: 12px;
-			line-height: 1.4;
-		}
-		.hint.size {
-			font-variant-numeric: tabular-nums;
-			color: var(--text);
+			font-size: 11.5px;
+			line-height: 1.35;
 		}
 
 		button {
@@ -936,7 +991,7 @@ class JaggedApp extends LitElement {
 			background: var(--input-bg);
 			border: 1px solid var(--line);
 			border-radius: 7px;
-			padding: 6px 12px;
+			padding: 5px 11px;
 			cursor: pointer;
 		}
 		button:hover:not(:disabled) {
@@ -956,7 +1011,7 @@ class JaggedApp extends LitElement {
 			background: color-mix(in srgb, var(--accent) 88%, #000);
 		}
 		button.small {
-			padding: 3px 8px;
+			padding: 2px 8px;
 			font-size: 12px;
 			white-space: nowrap;
 		}
@@ -970,18 +1025,22 @@ class JaggedApp extends LitElement {
 			letter-spacing: 0;
 			text-transform: none;
 		}
+		button.link.muted {
+			color: var(--muted);
+		}
 		button.link:hover:not(:disabled) {
 			background: none;
 			text-decoration: underline;
 		}
 		button.icon {
-			width: 24px;
-			height: 24px;
+			width: 22px;
+			height: 22px;
 			padding: 0;
 			display: inline-grid;
 			place-items: center;
-			font-size: 12px;
+			font-size: 11px;
 			border-radius: 6px;
+			flex: none;
 		}
 		button.danger:hover:not(:disabled) {
 			color: #dc2626;
@@ -989,33 +1048,31 @@ class JaggedApp extends LitElement {
 		.btn-row {
 			display: flex;
 			gap: 8px;
-			flex-wrap: wrap;
 		}
 		.btn-row.center {
 			justify-content: center;
-		}
-		.export .btn-row .primary {
-			flex: 1;
 		}
 
 		.row {
 			display: flex;
 			align-items: center;
 			gap: 8px;
-			min-height: 26px;
+			min-height: 24px;
 		}
 		.lbl {
 			flex: none;
-			width: 84px;
-			color: var(--text);
+			width: 76px;
+			white-space: nowrap;
 		}
 		.row input[type='range'] {
 			flex: 1;
 			min-width: 0;
+			margin: 0;
 			accent-color: var(--accent);
 		}
 		.row select {
 			flex: 1;
+			min-width: 0;
 		}
 		.num {
 			display: inline-flex;
@@ -1035,41 +1092,40 @@ class JaggedApp extends LitElement {
 			background: var(--input-bg);
 			border: 1px solid var(--line);
 			border-radius: 6px;
-			padding: 3px 5px;
+			padding: 2px 5px;
+			height: 24px;
 		}
 		.num input {
-			width: 54px;
+			width: 50px;
 			text-align: right;
 			font-variant-numeric: tabular-nums;
 		}
 		.num.wide input {
-			width: 80px;
+			width: 76px;
 		}
 		input[type='color'] {
-			width: 34px;
-			height: 26px;
+			width: 32px;
+			height: 24px;
 			padding: 0 2px;
 			border: 1px solid var(--line);
 			border-radius: 6px;
 			background: var(--input-bg);
 			cursor: pointer;
+			flex: none;
 		}
-		input[type='color']:disabled {
-			opacity: 0.4;
+		input[type='color'].mini {
+			width: 26px;
+			height: 20px;
 		}
 		.check {
 			display: flex;
 			align-items: center;
-			gap: 8px;
+			gap: 7px;
 			cursor: pointer;
 		}
 		.check input {
 			accent-color: var(--accent);
 			margin: 0;
-		}
-		.check.inline {
-			font-size: 11px;
-			color: var(--muted);
 		}
 
 		.seg {
@@ -1085,7 +1141,7 @@ class JaggedApp extends LitElement {
 			flex: 1;
 			border: 0;
 			border-radius: 6px;
-			padding: 5px 6px;
+			padding: 3px 6px;
 			background: transparent;
 			white-space: nowrap;
 		}
@@ -1100,19 +1156,21 @@ class JaggedApp extends LitElement {
 		.images {
 			display: flex;
 			flex-direction: column;
-			gap: 6px;
+			gap: 4px;
+			max-height: 150px;
+			overflow-y: auto;
 		}
 		.img-row {
 			display: flex;
 			align-items: center;
-			gap: 8px;
-			padding: 4px;
+			gap: 6px;
+			padding: 3px 4px;
 			border: 1px solid var(--line);
 			border-radius: 8px;
 		}
 		.img-row img {
-			width: 36px;
-			height: 36px;
+			width: 28px;
+			height: 28px;
 			object-fit: cover;
 			object-position: top;
 			border-radius: 4px;
@@ -1122,6 +1180,7 @@ class JaggedApp extends LitElement {
 		.img-meta {
 			flex: 1;
 			min-width: 0;
+			line-height: 1.2;
 		}
 		.img-name {
 			white-space: nowrap;
@@ -1134,31 +1193,23 @@ class JaggedApp extends LitElement {
 			font-size: 11px;
 			font-variant-numeric: tabular-nums;
 		}
-		.img-actions {
-			display: flex;
-			gap: 2px;
-		}
 
 		/* Edge presets */
 		.presets {
 			display: grid;
-			grid-template-columns: repeat(3, 1fr);
-			gap: 6px;
+			grid-template-columns: repeat(6, 1fr);
+			gap: 5px;
 		}
 		.preset {
-			display: flex;
-			flex-direction: column;
-			align-items: center;
-			gap: 4px;
-			padding: 8px 4px 6px;
-			font-size: 11px;
-			line-height: 1.1;
+			padding: 6px 4px;
+			display: grid;
+			place-items: center;
 		}
 		.preset svg {
 			width: 100%;
-			height: 22px;
+			height: 16px;
 			overflow: hidden;
-			border-radius: 3px;
+			border-radius: 2px;
 		}
 		.preset svg path {
 			fill: var(--muted);
@@ -1166,8 +1217,6 @@ class JaggedApp extends LitElement {
 		.preset.on {
 			border-color: var(--accent);
 			box-shadow: inset 0 0 0 1px var(--accent);
-			color: var(--accent);
-			font-weight: 600;
 		}
 		.preset.on svg path {
 			fill: var(--accent);
@@ -1176,12 +1225,12 @@ class JaggedApp extends LitElement {
 		/* Gap swatches */
 		.swatches {
 			display: flex;
-			gap: 4px;
+			gap: 5px;
 			flex-wrap: wrap;
 		}
 		.swatch {
-			width: 22px;
-			height: 22px;
+			width: 20px;
+			height: 20px;
 			padding: 0;
 			border-radius: 50%;
 			border: 1px solid var(--line);
@@ -1205,7 +1254,7 @@ class JaggedApp extends LitElement {
 			display: flex;
 			align-items: center;
 			gap: 5px;
-			padding: 4px 6px;
+			padding: 3px 5px;
 			border: 1px solid var(--line);
 			border-radius: 8px;
 			cursor: pointer;
@@ -1218,7 +1267,7 @@ class JaggedApp extends LitElement {
 			width: 18px;
 			height: 18px;
 			border-radius: 50%;
-			background: var(--accent);
+			background: #dc2626;
 			color: #fff;
 			font-size: 11px;
 			font-weight: 700;
@@ -1227,7 +1276,7 @@ class JaggedApp extends LitElement {
 			flex: none;
 		}
 		.cut input {
-			width: 62px;
+			width: 64px;
 			text-align: right;
 			font-variant-numeric: tabular-nums;
 		}
@@ -1243,26 +1292,87 @@ class JaggedApp extends LitElement {
 			white-space: nowrap;
 		}
 
-		/* Main area ------------------------------------------------------------ */
-		main {
+		/* Export, pinned to the bottom of the left column */
+		.export {
+			flex: none;
 			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			padding: 12px 14px;
+			border-top: 1px solid var(--line);
+			background: var(--panel);
+		}
+		.export .row {
+			gap: 8px;
+		}
+		.export .seg:first-child {
+			flex: 0.8;
+		}
+		.download {
+			flex: 1;
+			display: flex;
+			align-items: baseline;
+			justify-content: center;
+			gap: 8px;
+			padding: 7px 12px;
+		}
+		.download .dims {
+			font-weight: 400;
+			font-size: 11px;
+			opacity: 0.8;
+			font-variant-numeric: tabular-nums;
+		}
+
+		/* Right column: workspace --------------------------------------------- */
+		.workspace {
+			display: flex;
+			flex-direction: column;
 			min-width: 0;
 			min-height: 0;
 		}
-		main.cols {
+		.toolbar {
+			display: flex;
+			align-items: center;
+			gap: 14px;
+			padding: 8px 12px;
+			border-bottom: 1px solid var(--line);
+			background: var(--panel);
+			flex: none;
+		}
+		.seg.zoom {
+			flex: none;
+		}
+		.seg.zoom button {
+			padding: 4px 12px;
+		}
+		.tip {
+			color: var(--muted);
+			font-size: 12px;
+			line-height: 1.35;
+			min-width: 0;
+		}
+		.tip b {
+			color: var(--text);
+			font-weight: 600;
+		}
+		.panes {
+			flex: 1;
+			min-height: 0;
+			display: flex;
+		}
+		.panes.cols {
 			flex-direction: row;
 		}
-		main.rows {
+		.panes.rows {
 			flex-direction: column;
 		}
-		main > jagged-source-view,
-		main > jagged-result-view {
+		.panes > * {
 			flex: 1 1 0;
 		}
-		main.cols > jagged-source-view {
+		.panes.cols > jagged-source-view {
 			border-right: 1px solid var(--line);
 		}
-		main.rows > jagged-source-view {
+		.panes.rows > jagged-source-view {
 			border-bottom: 1px solid var(--line);
 		}
 
@@ -1272,6 +1382,7 @@ class JaggedApp extends LitElement {
 			place-items: center;
 			padding: 24px;
 			cursor: pointer;
+			background: var(--pane-bg);
 		}
 		.empty-card {
 			max-width: 420px;
@@ -1338,23 +1449,30 @@ class JaggedApp extends LitElement {
 			max-width: calc(100vw - 32px);
 		}
 
-		@media (max-width: 820px) {
-			:host {
+		/* Phones: stack the columns and let the page scroll. */
+		@media (max-width: 760px) {
+			.app {
 				grid-template-columns: 1fr;
-				grid-template-rows: auto 80vh;
+				grid-template-rows: 85vh auto;
 				height: auto;
-				min-height: 100vh;
+				overflow: visible;
+			}
+			.workspace {
+				order: 1;
 			}
 			.sidebar {
-				border-right: 0;
-				border-bottom: 1px solid var(--line);
-				overflow: visible;
 				order: 2;
+				border-right: 0;
+				border-top: 1px solid var(--line);
 			}
-			main {
-				order: 1;
+			.controls {
+				overflow: visible;
+			}
+			.panes {
 				flex-direction: column !important;
-				height: 80vh;
+			}
+			.tip {
+				display: none;
 			}
 		}
 	`;
