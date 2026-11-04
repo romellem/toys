@@ -12,6 +12,8 @@ import {
 	makeCut,
 	newId,
 	randomSeed,
+	DEFAULT_INSET,
+	MIN_JAG_SPAN,
 } from './geometry.js';
 import { exportImage } from './exporter.js';
 import { makeSampleFile } from './sample.js';
@@ -40,6 +42,7 @@ const DEFAULTS = {
 	format: 'png',
 	quality: 92,
 	exportScale: 1,
+	fullBleed: true, // jagged edge runs side to side; off = per-cut insets
 	zoom: 'fit', // 'fit' | 'custom'
 	customZoom: 100, // percent, used when zoom is 'custom'
 };
@@ -293,37 +296,61 @@ class JaggedApp extends LitElement {
 		return [...this.cuts].sort((p, q) => p.a - q.a);
 	}
 
-	/** Applies an edit to a cut, keeping it inside the image and off its neighbours. */
-	_updateCut(id, mode, a, b) {
+	/**
+	 * Applies an edit to a cut, keeping it inside the image and off its
+	 * neighbours. `vals` can hold a, b (main axis) and inL, inR (insets).
+	 * Modes: 'a', 'b', 'l', 'r', or 'move' (keeps the size; with inL it also
+	 * slides the jagged part sideways).
+	 */
+	_updateCut(id, mode, vals = {}) {
 		const scene = this._scene || buildScene({ images: this.images, cuts: this.cuts, settings: this.settings });
 		if (!scene) return;
 		const L = scene.layout.length;
+		const cross = scene.layout.cross;
 		const sorted = this._sortedCuts();
 		const i = sorted.findIndex((c) => c.id === id);
 		if (i < 0) return;
 		const cur = sorted[i];
 		const lo = i > 0 ? sorted[i - 1].b : 0;
 		const hi = i < sorted.length - 1 ? sorted[i + 1].a : L;
+		// Start from the insets actually in use (the scene clamps them to fit).
+		const sceneCut = scene.cuts.find((c) => c.id === id);
+		const curL = sceneCut && sceneCut.bleed ? sceneCut.L : (cur.inL ?? DEFAULT_INSET);
+		const curR = sceneCut && sceneCut.bleed ? cross - sceneCut.R : (cur.inR ?? DEFAULT_INSET);
 		let na = cur.a;
 		let nb = cur.b;
+		let inL = curL;
+		let inR = curR;
+		const maxInset = (other) => Math.max(0, cross - MIN_JAG_SPAN - other);
 		if (mode === 'move') {
-			const w = cur.b - cur.a;
-			na = clamp(Math.round(a), lo, hi - w);
-			nb = na + w;
+			if (vals.a !== undefined) {
+				const w = cur.b - cur.a;
+				na = clamp(Math.round(vals.a), lo, hi - w);
+				nb = na + w;
+			}
+			if (vals.inL !== undefined) {
+				const total = curL + curR;
+				inL = clamp(Math.round(vals.inL), 0, total);
+				inR = total - inL;
+			}
 		} else if (mode === 'a') {
-			na = clamp(Math.round(a), lo, cur.b);
-		} else {
-			nb = clamp(Math.round(b), cur.a, hi);
+			na = clamp(Math.round(vals.a), lo, cur.b);
+		} else if (mode === 'b') {
+			nb = clamp(Math.round(vals.b), cur.a, hi);
+		} else if (mode === 'l') {
+			inL = clamp(Math.round(vals.inL), 0, maxInset(curR));
+		} else if (mode === 'r') {
+			inR = clamp(Math.round(vals.inR), 0, maxInset(curL));
 		}
-		if (!Number.isFinite(na) || !Number.isFinite(nb)) return;
-		if (na === cur.a && nb === cur.b) return;
-		this.cuts = this.cuts.map((c) => (c.id === id ? { ...c, a: na, b: nb } : c));
+		if (![na, nb, inL, inR].every(Number.isFinite)) return;
+		if (na === cur.a && nb === cur.b && inL === cur.inL && inR === cur.inR) return;
+		this.cuts = this.cuts.map((c) => (c.id === id ? { ...c, a: na, b: nb, inL, inR } : c));
 		this._cutsTouched = true;
 	}
 
 	_onCutChange(e) {
-		const { id, mode, a, b } = e.detail;
-		this._updateCut(id, mode, a, b);
+		const { id, mode, ...vals } = e.detail;
+		this._updateCut(id, mode, vals);
 	}
 
 	_addCut() {
@@ -346,7 +373,9 @@ class JaggedApp extends LitElement {
 		}
 		const w = Math.max(4, Math.round(span * 0.3));
 		const mid = (s0 + s1) / 2;
-		const cut = makeCut(mid - w / 2, mid + w / 2);
+		// New cuts copy the insets of the selected (or last) cut.
+		const like = this.cuts.find((c) => c.id === this.selectedCut) || this.cuts[this.cuts.length - 1];
+		const cut = makeCut(mid - w / 2, mid + w / 2, like ? { inL: like.inL ?? DEFAULT_INSET, inR: like.inR ?? DEFAULT_INSET } : {});
 		this.cuts = [...this.cuts, cut];
 		this.selectedCut = cut.id;
 		this._cutsTouched = true;
@@ -364,7 +393,7 @@ class JaggedApp extends LitElement {
 		if (!scene || !scene.cuts.length || !Number.isFinite(n)) return;
 		const cut = scene.cuts.find((c) => c.id === this.selectedCut) || scene.cuts[scene.cuts.length - 1];
 		const delta = Math.round(n) - scene.outLength;
-		this._updateCut(cut.id, 'b', cut.a, cut.b - delta);
+		this._updateCut(cut.id, 'b', { b: cut.b - delta });
 		// Re-render even if nothing changed so the input snaps back to the real value.
 		this.requestUpdate();
 		this.updateComplete.then(() => {
@@ -609,7 +638,9 @@ class JaggedApp extends LitElement {
 				</label>
 				<span class="tip">
 					Drag the red band in <b>Source</b> or the seam in <b>Result</b> to move a cut. Drag the band edges, or the
-					result's ${vert ? 'bottom' : 'right'} edge, to change how much is cut out.
+					result's ${vert ? 'bottom' : 'right'} edge, to change how much is cut out.${s.fullBleed
+						? ''
+						: ` Drag the band's ${vert ? 'left and right' : 'top and bottom'} sides to set the insets.`}
 				</span>
 			</div>
 			<div class="panes ${vert ? 'cols' : 'rows'}">
@@ -773,14 +804,14 @@ class JaggedApp extends LitElement {
 											type="number"
 											title="Cut starts at (px)"
 											.value=${live(String(c.a))}
-											@change=${(e) => (this._updateCut(c.id, 'a', Number(e.target.value), c.b), this.requestUpdate())}
+											@change=${(e) => (this._updateCut(c.id, 'a', { a: Number(e.target.value) }), this.requestUpdate())}
 										/>
 										<span class="to">→</span>
 										<input
 											type="number"
 											title="Cut ends at (px)"
 											.value=${live(String(c.b))}
-											@change=${(e) => (this._updateCut(c.id, 'b', c.a, Number(e.target.value)), this.requestUpdate())}
+											@change=${(e) => (this._updateCut(c.id, 'b', { b: Number(e.target.value) }), this.requestUpdate())}
 										/>
 										<span class="removed" title="Pixels removed">−${(c.b - c.a).toLocaleString()}</span>
 										<button
@@ -811,9 +842,56 @@ class JaggedApp extends LitElement {
 								</span>
 								<span class="hint">${vert ? 'tall' : 'wide'}</span>
 							</div>
+							${this._renderBleed(scene, vert)}
 						`
 					: nothing}
 			</section>
+		`;
+	}
+
+	_renderBleed(scene, vert) {
+		const s = this.settings;
+		const cuts = scene.cuts;
+		// Insets are per cut; edit the selected one (or the last).
+		const selIdx = cuts.findIndex((c) => c.id === this.selectedCut);
+		const index = selIdx >= 0 ? selIdx : cuts.length - 1;
+		const target = cuts[index] || null;
+		const number = index + 1;
+		const inset = (mode, label, value) => html`
+			<span class="inset">
+				<span class="side">${label}</span>
+				<span class="num">
+					<input
+						type="number"
+						min="0"
+						title="${label} inset for cut ${number}"
+						.value=${live(String(Math.round(value)))}
+						@change=${(e) => {
+							const n = Number(e.target.value);
+							this._updateCut(target.id, mode, mode === 'l' ? { inL: n } : { inR: n });
+							this.requestUpdate();
+						}}
+					/><span class="unit">px</span>
+				</span>
+			</span>
+		`;
+		return html`
+			<label class="check" title="When off, the jagged edge stops short of the sides and the sides are joined with a clean, straight cut">
+				<input type="checkbox" .checked=${live(s.fullBleed)} @change=${(e) => this._patch({ fullBleed: e.target.checked })} />
+				Full bleed
+				<span class="hint">${s.fullBleed ? 'jagged edge runs side to side' : 'jagged edge inset from the sides'}</span>
+			</label>
+			${!s.fullBleed && target
+				? html`
+						<div class="row inset-row">
+							<span class="lbl" title="Inset of the jagged edge for cut ${number}"
+								>Inset <span class="cut-ref">${number}</span></span
+							>
+							${inset('l', vert ? 'Left' : 'Top', target.L)}
+							${inset('r', vert ? 'Right' : 'Bottom', scene.layout.cross - target.R)}
+						</div>
+					`
+				: nothing}
 		`;
 	}
 
@@ -1416,6 +1494,39 @@ class JaggedApp extends LitElement {
 			font-size: 11px;
 			font-variant-numeric: tabular-nums;
 			white-space: nowrap;
+		}
+
+		/* Bleed insets */
+		.check .hint {
+			margin-left: 2px;
+		}
+		.inset-row {
+			gap: 6px;
+		}
+		.inset {
+			display: inline-flex;
+			align-items: center;
+			gap: 4px;
+			min-width: 0;
+		}
+		.inset .side {
+			color: var(--muted);
+			font-size: 11.5px;
+		}
+		.inset .num input {
+			width: 44px;
+		}
+		.cut-ref {
+			display: inline-grid;
+			place-items: center;
+			width: 16px;
+			height: 16px;
+			border-radius: 50%;
+			background: #dc2626;
+			color: #fff;
+			font-size: 10px;
+			font-weight: 700;
+			vertical-align: 1px;
 		}
 
 		/* Export, pinned to the bottom of the left column */

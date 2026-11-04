@@ -8,6 +8,13 @@
 
 // --- Edge shapes -----------------------------------------------------------
 
+// How far edges extend past the image so their ends never show.
+const EDGE_PAD = 160;
+// Default inset (px) on each side when "full bleed" is off.
+export const DEFAULT_INSET = 20;
+// Narrowest jagged run allowed between the insets.
+export const MIN_JAG_SPAN = 8;
+
 function sample(fn, n) {
 	const pts = [];
 	for (let i = 0; i < n; i++) {
@@ -79,46 +86,75 @@ function tornHeight(s, period, seed) {
  * The line is anchored at the middle of the cross axis and tilted by `slope`
  * (dv/du). Teeth point toward +v (into the removed area for the piece before
  * the cut, and into the piece after it).
+ *
+ * Without `span` the edge runs past both sides of the image ("full bleed").
+ * With `span = [L, R]` it only runs between those cross positions and starts
+ * and ends flat (h = 0), so it can meet the straight side seams.
  */
-export function edgeTemplate(style, cross, slope, seed = 1) {
+export function edgeTemplate(style, cross, slope, seed = 1, span = null) {
 	const shape = SHAPES[style.shape] || SHAPES.zigzag;
 	const depth = Math.max(0, Number(style.depth) || 0);
 	const period = Math.max(2, Number(style.period) || 2);
 	const theta = Math.atan(slope);
 	const cos = Math.cos(theta);
 	const sin = Math.sin(theta);
-	// Length of the cut line from one side of the image to the other.
-	const span = cross / cos;
-	// Extend well past the image so polygons and shadows never show an end.
-	const pad = depth + 160;
-	const s0 = -pad / cos - depth;
-	const s1 = span + pad / cos + depth;
+	const uc = cross / 2;
 
-	const raw = [];
+	// s runs along the cut line from the start of the jagged run.
+	let spanLen;
+	let sOrigin; // distance of s = 0 from the anchor point
+	let s0;
+	let s1;
+	if (span) {
+		spanLen = Math.max(1, (span[1] - span[0]) / cos);
+		sOrigin = (span[0] - uc) / cos;
+		s0 = 0;
+		s1 = spanLen;
+	} else {
+		spanLen = cross / cos;
+		sOrigin = -spanLen / 2;
+		// Extend well past the image so polygons and shadows never show an end.
+		const pad = depth + EDGE_PAD;
+		s0 = -pad / cos - depth;
+		s1 = spanLen + pad / cos + depth;
+	}
+
+	let raw = [];
 	if (shape.periodic) {
-		// Snap to a whole number of teeth so both sides of the image match.
-		const p = span / Math.max(1, Math.round(span / period));
+		// Snap to a whole number of teeth so both ends of the run match.
+		const p = spanLen / Math.max(1, Math.round(spanLen / period));
 		const k0 = Math.floor(s0 / p) - 1;
 		const k1 = Math.ceil(s1 / p) + 1;
 		for (let k = k0; k <= k1; k++) {
 			for (const [t, h] of shape.points) raw.push([(k + t) * p, h]);
 		}
 	} else {
-		const step = Math.max(1, period * 0.045);
-		const n = Math.ceil((s1 - s0) / step);
+		const n = Math.max(2, Math.ceil((s1 - s0) / Math.max(1, period * 0.045)));
+		const step = (s1 - s0) / n;
+		// Bounded runs fade the tear out at both ends.
+		const ramp = Math.max(1, Math.min(period, spanLen / 4));
 		for (let i = 0; i <= n; i++) {
 			const s = s0 + i * step;
-			raw.push([s, tornHeight(s, period, seed)]);
+			let h = tornHeight(s, period, seed);
+			if (span) h *= Math.max(0, Math.min(1, s / ramp, (spanLen - s) / ramp));
+			raw.push([s, h]);
 		}
 	}
 
-	const uc = cross / 2;
+	const eps = 1e-6;
+	if (span) {
+		raw = raw.filter(([s]) => s > eps && s < spanLen - eps);
+		raw.unshift([0, 0]);
+		raw.push([spanLen, 0]);
+	} else {
+		raw = raw.filter(([s]) => s >= s0 - eps && s <= s1 + eps);
+	}
+
 	const pts = [];
 	let min = Infinity;
 	let max = -Infinity;
 	for (const [s, h] of raw) {
-		if (s < s0 || s > s1) continue;
-		const sc = s - span / 2; // distance from the anchor point
+		const sc = sOrigin + s; // distance from the anchor point
 		const d = depth * h;
 		const u = uc + sc * cos - sin * d;
 		const dv = sc * sin + cos * d;
@@ -207,8 +243,8 @@ export function randomSeed() {
 	return Math.floor(Math.random() * 1e9);
 }
 
-export function makeCut(a, b) {
-	return { id: newId('cut'), a: Math.round(a), b: Math.round(b), seed: randomSeed() };
+export function makeCut(a, b, { inL = DEFAULT_INSET, inR = DEFAULT_INSET } = {}) {
+	return { id: newId('cut'), a: Math.round(a), b: Math.round(b), seed: randomSeed(), inL, inR };
 }
 
 export function boundaryCut(boundary, depth, minA = 0) {
@@ -248,16 +284,42 @@ export function buildScene({ images, cuts, settings }) {
 
 	const sorted = [...cuts].sort((p, q) => p.a - q.a);
 	const shape = SHAPES[settings.shape] || SHAPES.zigzag;
+	const cross = layout.cross;
+	const fullBleed = settings.fullBleed !== false;
 	let sharedTpl = null;
 	const sceneCuts = sorted.map((c) => {
-		let tpl;
-		if (shape.periodic) {
-			sharedTpl = sharedTpl || edgeTemplate(settings, layout.cross, slope);
-			tpl = sharedTpl;
-		} else {
-			tpl = edgeTemplate(settings, layout.cross, slope, c.seed);
+		if (fullBleed) {
+			let tpl;
+			if (shape.periodic) {
+				sharedTpl = sharedTpl || edgeTemplate(settings, cross, slope);
+				tpl = sharedTpl;
+			} else {
+				tpl = edgeTemplate(settings, cross, slope, c.seed);
+			}
+			return withBoundaries(c, { L: 0, R: cross, bleed: false, jag: tpl.pts, endPts: tpl.pts, startPts: tpl.pts });
 		}
-		return { ...c, tpl };
+
+		// Inset: jagged only between L and R; straight, gap-free seams outside.
+		const inL = clamp(Number(c.inL ?? DEFAULT_INSET), 0, Math.max(0, cross - MIN_JAG_SPAN));
+		const inR = clamp(Number(c.inR ?? DEFAULT_INSET), 0, Math.max(0, cross - MIN_JAG_SPAN - inL));
+		const L = inL;
+		const R = cross - inR;
+		const tpl = edgeTemplate(settings, cross, slope, c.seed, [L, R]);
+		const pad = Math.max(0, Number(settings.depth) || 0) + EDGE_PAD;
+		const uS = -pad;
+		const uE = cross + pad;
+		// The side seam sits in the middle of the gap, so the two pieces meet
+		// there: +gv/2 below the end of the piece before, -gv/2 above the start
+		// of the piece after.
+		const seam = (u, side) => slope * (u - cross / 2) + (side * gv) / 2;
+		const boundary = (side) => [
+			[uS, seam(uS, side)],
+			[L, seam(L, side)],
+			...tpl.pts,
+			[R, seam(R, side)],
+			[uE, seam(uE, side)],
+		];
+		return withBoundaries(c, { L, R, bleed: true, jag: tpl.pts, endPts: boundary(1), startPts: boundary(-1) });
 	});
 
 	const offsets = [0];
@@ -280,6 +342,41 @@ export function buildScene({ images, cuts, settings }) {
 		outWidth,
 		outHeight,
 		settings,
+	};
+}
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+function extent(pts) {
+	let min = Infinity;
+	let max = -Infinity;
+	for (const [, dv] of pts) {
+		if (dv < min) min = dv;
+		if (dv > max) max = dv;
+	}
+	return [min, max];
+}
+
+/**
+ * Per-cut geometry used by the renderer and the views (all dv values are
+ * relative to the cut's a or b):
+ *  - jag: the jagged part of the edge
+ *  - endPts: where the piece before the cut ends (relative to a)
+ *  - startPts: where the piece after the cut starts (relative to b)
+ *  - L, R: cross range of the jagged part
+ */
+function withBoundaries(c, geo) {
+	const [endMin, endMax] = extent(geo.endPts);
+	const [startMin, startMax] = extent(geo.startPts);
+	return {
+		...c,
+		...geo,
+		endMin,
+		endMax,
+		startMin,
+		startMax,
+		uStart: geo.endPts[0][0],
+		uEnd: geo.endPts[geo.endPts.length - 1][0],
 	};
 }
 

@@ -26,8 +26,8 @@ export function hexToRgba(hex, alpha = 1) {
 function piecePolygon(scene, i) {
 	const { cuts, offsets } = scene;
 	const off = offsets[i];
-	const top = i === 0 ? [[-BIG, -BIG], [BIG, -BIG]] : shiftPts(cuts[i - 1].tpl.pts, cuts[i - 1].b + off);
-	const bottom = i === cuts.length ? [[BIG, BIG], [-BIG, BIG]] : shiftPts(cuts[i].tpl.pts, cuts[i].a + off).reverse();
+	const top = i === 0 ? [[-BIG, -BIG], [BIG, -BIG]] : shiftPts(cuts[i - 1].startPts, cuts[i - 1].b + off);
+	const bottom = i === cuts.length ? [[BIG, BIG], [-BIG, BIG]] : shiftPts(cuts[i].endPts, cuts[i].a + off).reverse();
 	return top.concat(bottom);
 }
 
@@ -54,14 +54,15 @@ function drawShadows(ctx, scene, k) {
 	ctx.fillStyle = '#000';
 
 	cuts.forEach((cut, i) => {
-		const { tpl } = cut;
+		const { uStart, uEnd } = cut;
 		// Edge of the piece before the cut: a strip from inside that piece out
-		// to its teeth.
+		// to its teeth. (With insets, the strip also follows the side seams; that
+		// part is hidden under the next piece.)
 		const c1 = cut.a + offsets[i];
 		const back1 = c1 - margin / scene.cos;
-		const strip1 = shiftPts(tpl.pts, c1).concat([
-			[tpl.uEnd, baseV(scene, back1, tpl.uEnd)],
-			[tpl.uStart, baseV(scene, back1, tpl.uStart)],
+		const strip1 = shiftPts(cut.endPts, c1).concat([
+			[uEnd, baseV(scene, back1, uEnd)],
+			[uStart, baseV(scene, back1, uStart)],
 		]);
 		tracePoly(ctx, stack, strip1);
 		ctx.fill();
@@ -69,9 +70,9 @@ function drawShadows(ctx, scene, k) {
 		// Edge of the piece after the cut.
 		const c2 = c1 + gv;
 		const back2 = c2 + (depth + margin) / scene.cos;
-		const strip2 = shiftPts(tpl.pts, c2).concat([
-			[tpl.uEnd, baseV(scene, back2, tpl.uEnd)],
-			[tpl.uStart, baseV(scene, back2, tpl.uStart)],
+		const strip2 = shiftPts(cut.startPts, c2).concat([
+			[uEnd, baseV(scene, back2, uEnd)],
+			[uStart, baseV(scene, back2, uStart)],
 		]);
 		tracePoly(ctx, stack, strip2);
 		ctx.fill();
@@ -106,8 +107,8 @@ export function renderScene(ctx, scene, k = 1, { background = null, quality = 'h
 	for (let i = 0; i <= cuts.length; i++) {
 		const off = offsets[i];
 		// Only draw images that can show up in this piece.
-		const vmin = i === 0 ? -Infinity : cuts[i - 1].b + cuts[i - 1].tpl.min;
-		const vmax = i === cuts.length ? Infinity : cuts[i].a + cuts[i].tpl.max;
+		const vmin = i === 0 ? -Infinity : cuts[i - 1].b + cuts[i - 1].startMin;
+		const vmax = i === cuts.length ? Infinity : cuts[i].a + cuts[i].endMax;
 
 		ctx.save();
 		tracePoly(ctx, stack, piecePolygon(scene, i));

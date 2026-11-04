@@ -209,37 +209,64 @@ export class JaggedSourceView extends LitElement {
 
 	_renderCut(c, z) {
 		const sc = this.scene;
-		const { stack, layout } = sc;
-		const cross = layout.cross;
-		const uc = cross / 2;
-		const edgeA = shiftPts(c.tpl.pts, c.a);
-		const edgeB = shiftPts(c.tpl.pts, c.b);
-		const band = this._points(edgeA.concat(edgeB.slice().reverse()), z);
-		const line = (cv) => this._points([[0, baseV(sc, cv, 0)], [cross, baseV(sc, cv, cross)]], z);
+		const { stack } = sc;
+		const vert = stack === 'vertical';
+		// Removed area: between where the piece before ends and the piece after starts.
+		const band = this._points(shiftPts(c.endPts, c.a).concat(shiftPts(c.startPts, c.b).reverse()), z);
+		const jagA = this._points(shiftPts(c.jag, c.a), z);
+		const jagB = this._points(shiftPts(c.jag, c.b), z);
+		// Straight edges of the cut "rectangle" (a parallelogram when tilted).
+		const { L, R } = c;
+		const at = (u, cv) => toXY(stack, u, baseV(sc, cv, u)).map((n) => n * z);
+		const seg = (p, q) => `${p[0].toFixed(1)},${p[1].toFixed(1)} ${q[0].toFixed(1)},${q[1].toFixed(1)}`;
+		const topLine = seg(at(L, c.a), at(R, c.a));
+		const bottomLine = seg(at(L, c.b), at(R, c.b));
+		const leftLine = seg(at(L, c.a), at(L, c.b));
+		const rightLine = seg(at(R, c.a), at(R, c.b));
+		const mid = (L + R) / 2;
+		const knobA = at(mid, c.a);
+		const knobB = at(mid, c.b);
+		const knobL = at(L, (c.a + c.b) / 2);
+		const knobR = at(R, (c.a + c.b) / 2);
 		const sel = c.id === this.selectedId;
-		const cursor = stack === 'vertical' ? 'ns-resize' : 'ew-resize';
-		const [ax, ay] = toXY(stack, uc, c.a);
-		const [bx, by] = toXY(stack, uc, c.b);
+		const mainCursor = vert ? 'ns-resize' : 'ew-resize';
+		const sideCursor = vert ? 'ew-resize' : 'ns-resize';
+		const knob = (p, cursor, mode) =>
+			svg`<circle class="knob" cx=${p[0]} cy=${p[1]} r="6" style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, mode)}></circle>`;
+		const hit = (pts, cursor, mode) =>
+			svg`<polyline class="hit" points=${pts} style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, mode)}></polyline>`;
 
 		return svg`
-			<g class="cut ${sel ? 'sel' : ''}">
+			<g class="cut ${sel ? 'sel' : ''} ${c.bleed ? 'inset' : ''}">
 				<polygon class="band-tint" points=${band}></polygon>
-				<polygon class="band" fill="url(#hatch)" points=${band} @pointerdown=${(e) => this._down(e, c, 'move')}></polygon>
-				<polyline class="edge" points=${this._points(edgeA, z)}></polyline>
-				<polyline class="edge" points=${this._points(edgeB, z)}></polyline>
-				<polyline class="line" points=${line(c.a)}></polyline>
-				<polyline class="line" points=${line(c.b)}></polyline>
-				<polyline class="hit" points=${line(c.a)} style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'a')}></polyline>
-				<circle class="knob" cx=${ax * z} cy=${ay * z} r="6" style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'a')}></circle>
-				<polyline class="hit" points=${line(c.b)} style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'b')}></polyline>
-				<circle class="knob" cx=${bx * z} cy=${by * z} r="6" style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'b')}></circle>
+				<polygon
+					class="band"
+					fill="url(#hatch)"
+					points=${band}
+					style="cursor:${c.bleed ? 'move' : 'grab'}"
+					@pointerdown=${(e) => this._down(e, c, 'move')}
+				></polygon>
+				<polyline class="edge" points=${jagA}></polyline>
+				<polyline class="edge" points=${jagB}></polyline>
+				<polyline class="line" points=${topLine}></polyline>
+				<polyline class="line" points=${bottomLine}></polyline>
+				${c.bleed
+					? svg`
+						<polyline class="line side" points=${leftLine}></polyline>
+						<polyline class="line side" points=${rightLine}></polyline>
+						${hit(leftLine, sideCursor, 'l')} ${hit(rightLine, sideCursor, 'r')}
+					`
+					: ''}
+				${hit(topLine, mainCursor, 'a')} ${hit(bottomLine, mainCursor, 'b')}
+				${knob(knobA, mainCursor, 'a')} ${knob(knobB, mainCursor, 'b')}
+				${c.bleed ? svg`${knob(knobL, sideCursor, 'l')} ${knob(knobR, sideCursor, 'r')}` : ''}
 			</g>
 		`;
 	}
 
 	_renderLabel(c, z, stageW) {
-		const { stack, layout } = this.scene;
-		const [lx, ly] = toXY(stack, layout.cross / 2, (c.a + c.b) / 2);
+		const { stack } = this.scene;
+		const [lx, ly] = toXY(stack, (c.L + c.R) / 2, (c.a + c.b) / 2);
 		const cx = lx * z;
 		// The label is centred on cx, so cap its width at twice the distance to
 		// the nearest side; it wraps instead of spilling out of the image.
@@ -250,28 +277,42 @@ export class JaggedSourceView extends LitElement {
 		</div>`;
 	}
 
-	_mainAt(e) {
+	/** Pointer position in source pixels, split into main and cross axes. */
+	_pointAt(e) {
 		const svgEl = this.renderRoot.querySelector('svg');
 		const r = svgEl.getBoundingClientRect();
-		return this.scene.stack === 'vertical' ? (e.clientY - r.top) / this._z : (e.clientX - r.left) / this._z;
+		const x = (e.clientX - r.left) / this._z;
+		const y = (e.clientY - r.top) / this._z;
+		return this.scene.stack === 'vertical' ? { main: y, cross: x } : { main: x, cross: y };
 	}
 
+	/**
+	 * Drag modes: 'a' / 'b' move the cut's start / end, 'l' / 'r' move the
+	 * insets, 'move' slides the whole cut (sideways too when it has insets).
+	 */
 	_down(e, cut, mode) {
 		if (e.button !== 0) return;
 		e.preventDefault();
 		e.stopPropagation();
-		const start = { id: cut.id, mode, a: cut.a, b: cut.b, main: this._mainAt(e) };
+		const cross = this.scene.layout.cross;
+		const p0 = this._pointAt(e);
+		const start = { a: cut.a, b: cut.b, inL: cut.L, inR: cross - cut.R };
 		this._dragging = mode;
 		this.dispatchEvent(new CustomEvent('cut-select', { detail: { id: cut.id }, bubbles: true, composed: true }));
 
 		const move = (ev) => {
-			const dm = this._mainAt(ev) - start.main;
-			const detail = { id: start.id, mode };
+			const p = this._pointAt(ev);
+			const dm = p.main - p0.main;
+			const dc = p.cross - p0.cross;
+			const detail = { id: cut.id, mode };
 			if (mode === 'a') detail.a = start.a + dm;
 			else if (mode === 'b') detail.b = start.b + dm;
+			else if (mode === 'l') detail.inL = start.inL + dc;
+			else if (mode === 'r') detail.inR = start.inR - dc;
 			else {
 				detail.a = start.a + dm;
 				detail.b = start.b + dm;
+				if (cut.bleed) detail.inL = start.inL + dc;
 			}
 			this.dispatchEvent(new CustomEvent('cut-change', { detail, bubbles: true, composed: true }));
 		};

@@ -240,15 +240,16 @@ export class JaggedResultView extends LitElement {
 
 	_renderSeam(c, i, z) {
 		const sc = this.scene;
-		const { stack, layout, offsets, gv } = sc;
-		const cross = layout.cross;
-		// Middle of the gap, including the teeth.
+		const { stack, offsets, gv } = sc;
+		// Middle of the gap, including the teeth. With insets, only the jagged
+		// part (L..R) has a gap to grab.
 		const depth = Math.max(0, Number(sc.settings.depth) || 0);
 		const cv = c.a + offsets[i] + (gv + depth * sc.cos) / 2;
 		const toPx = (u, v) => toXY(stack, u, v).map((n) => n * z);
-		const [x1, y1] = toPx(0, baseV(sc, cv, 0));
-		const [x2, y2] = toPx(cross, baseV(sc, cv, cross));
-		const [cx, cy] = toPx(cross / 2, cv);
+		const [x1, y1] = toPx(c.L, baseV(sc, cv, c.L));
+		const [x2, y2] = toPx(c.R, baseV(sc, cv, c.R));
+		const mid = (c.L + c.R) / 2;
+		const [cx, cy] = toPx(mid, baseV(sc, cv, mid));
 		const sel = c.id === this.selectedId;
 		const vert = stack === 'vertical';
 		const cursor = vert ? 'ns-resize' : 'ew-resize';
