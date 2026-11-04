@@ -13,7 +13,7 @@ import {
 	newId,
 	randomSeed,
 } from './geometry.js';
-import { exportBlob } from './render.js';
+import { exportImage } from './exporter.js';
 import { makeSampleFile } from './sample.js';
 import './source-view.js';
 import './result-view.js';
@@ -110,6 +110,7 @@ class JaggedApp extends LitElement {
 		dragOver: { state: true },
 		toast: { state: true },
 		busy: { state: true },
+		exporting: { state: true }, // null | 'download' | 'copy'
 	};
 
 	constructor() {
@@ -121,6 +122,7 @@ class JaggedApp extends LitElement {
 		this.dragOver = false;
 		this.toast = '';
 		this.busy = false;
+		this.exporting = null;
 		this._scene = null;
 		// Space available in each pane, reported by the panes themselves.
 		this._paneBox = { source: null, result: null };
@@ -391,11 +393,11 @@ class JaggedApp extends LitElement {
 
 	async _download() {
 		const scene = this._scene;
-		if (!scene) return;
+		if (!scene || this.exporting) return;
 		const s = this.settings;
-		this.busy = true;
+		this.exporting = 'download';
 		try {
-			const blob = await exportBlob(scene, { format: s.format, quality: s.quality / 100, scale: s.exportScale });
+			const blob = await exportImage(scene, { format: s.format, quality: s.quality / 100, scale: s.exportScale });
 			const url = URL.createObjectURL(blob);
 			const a = document.createElement('a');
 			a.href = url;
@@ -407,24 +409,28 @@ class JaggedApp extends LitElement {
 		} catch (err) {
 			this._flash(err.message || 'Export failed.');
 		} finally {
-			this.busy = false;
+			this.exporting = null;
 		}
 	}
 
 	async _copy() {
 		const scene = this._scene;
-		if (!scene) return;
+		if (!scene || this.exporting) return;
 		if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
 			this._flash('This browser cannot copy images to the clipboard.');
 			return;
 		}
+		this.exporting = 'copy';
 		try {
-			// Pass a promise so Safari keeps the user-gesture context.
-			const blob = exportBlob(scene, { format: 'png', scale: this.settings.exportScale });
+			// Hand the clipboard a promise (created synchronously, inside the click)
+			// so Safari keeps the user-gesture context while the export runs.
+			const blob = exportImage(scene, { format: 'png', scale: this.settings.exportScale });
 			await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
 			this._flash('Copied PNG to the clipboard.');
 		} catch (err) {
 			this._flash(`Copy failed: ${err.message || err}`);
+		} finally {
+			this.exporting = null;
 		}
 	}
 
@@ -935,12 +941,27 @@ class JaggedApp extends LitElement {
 					)}
 				</div>
 				${s.format === 'jpeg' ? this._range('Quality', 'quality', 40, 100, { unit: '%' }) : nothing}
-				<div class="btn-row">
-					<button class="primary download" ?disabled=${!scene || this.busy} @click=${this._download}>
-						Download ${s.format === 'jpeg' ? 'JPG' : 'PNG'}
-						${scene ? html`<span class="dims">${w.toLocaleString()} × ${h.toLocaleString()}</span>` : nothing}
+				<div class="btn-row" aria-live="polite">
+					<button
+						class="primary download"
+						?disabled=${!scene || !!this.exporting}
+						aria-busy=${this.exporting === 'download' ? 'true' : 'false'}
+						@click=${this._download}
+					>
+						${this.exporting === 'download'
+							? html`<span class="spinner" aria-hidden="true"></span> Exporting…`
+							: html`Download ${s.format === 'jpeg' ? 'JPG' : 'PNG'}
+									${scene ? html`<span class="dims">${w.toLocaleString()} × ${h.toLocaleString()}</span>` : nothing}`}
 					</button>
-					<button ?disabled=${!scene} @click=${this._copy} title="Copy to the clipboard as PNG">Copy</button>
+					<button
+						class="copy"
+						?disabled=${!scene || !!this.exporting}
+						aria-busy=${this.exporting === 'copy' ? 'true' : 'false'}
+						@click=${this._copy}
+						title="Copy to the clipboard as PNG"
+					>
+						${this.exporting === 'copy' ? html`<span class="spinner" aria-hidden="true"></span> Copying…` : 'Copy'}
+					</button>
 				</div>
 			</footer>
 		`;
@@ -1416,10 +1437,40 @@ class JaggedApp extends LitElement {
 		.download {
 			flex: 1;
 			display: flex;
-			align-items: baseline;
+			align-items: center;
 			justify-content: center;
 			gap: 8px;
 			padding: 7px 12px;
+			min-height: 34px;
+		}
+		.copy {
+			display: inline-flex;
+			align-items: center;
+			gap: 6px;
+		}
+		/* Keep the busy button readable rather than faded like a disabled one. */
+		button[aria-busy='true']:disabled {
+			opacity: 1;
+			cursor: progress;
+		}
+		.spinner {
+			width: 13px;
+			height: 13px;
+			flex: none;
+			border: 2px solid currentColor;
+			border-right-color: transparent;
+			border-radius: 50%;
+			animation: spin 0.7s linear infinite;
+		}
+		@keyframes spin {
+			to {
+				transform: rotate(360deg);
+			}
+		}
+		@media (prefers-reduced-motion: reduce) {
+			.spinner {
+				animation-duration: 2s;
+			}
 		}
 		.download .dims {
 			font-weight: 400;

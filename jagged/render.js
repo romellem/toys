@@ -126,15 +126,31 @@ export function renderScene(ctx, scene, k = 1, { background = null, quality = 'h
 	ctx.restore();
 }
 
-/** Renders the scene at `scale` to a fresh canvas and returns a Blob. */
-export async function exportBlob(scene, { format = 'png', quality = 0.92, scale = 1 } = {}) {
-	const w = Math.max(1, Math.round(scene.outWidth * scale));
-	const h = Math.max(1, Math.round(scene.outHeight * scale));
+function domCanvas(w, h) {
 	const canvas = document.createElement('canvas');
 	canvas.width = w;
 	canvas.height = h;
-	const ctx = canvas.getContext('2d');
-	if (!ctx) throw new Error('Could not create a canvas that large.');
+	return canvas;
+}
+
+/**
+ * Renders the scene at `scale` to a fresh canvas and returns a Blob. Runs on
+ * the main thread (default) or in a worker when given an OffscreenCanvas
+ * factory.
+ */
+export async function exportBlob(scene, { format = 'png', quality = 0.92, scale = 1 } = {}, makeCanvas = domCanvas) {
+	const w = Math.max(1, Math.round(scene.outWidth * scale));
+	const h = Math.max(1, Math.round(scene.outHeight * scale));
+	const tooLarge = () => new Error(`The image (${w} × ${h}) is too large for this browser to export. Try a smaller scale.`);
+	let canvas;
+	let ctx;
+	try {
+		canvas = makeCanvas(w, h);
+		ctx = canvas.getContext('2d');
+	} catch {
+		throw tooLarge();
+	}
+	if (!ctx) throw tooLarge();
 	const isJpeg = format === 'jpeg';
 	const s = scene.settings;
 	renderScene(ctx, scene, w / scene.outWidth, {
@@ -142,8 +158,16 @@ export async function exportBlob(scene, { format = 'png', quality = 0.92, scale 
 		background: isJpeg ? (s.gapTransparent ? '#ffffff' : s.gapColor) : null,
 		quality: 'high',
 	});
-	const mime = isJpeg ? 'image/jpeg' : 'image/png';
-	const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, isJpeg ? quality : undefined));
-	if (!blob) throw new Error(`The image (${w} × ${h}) is too large for this browser to export.`);
+	const type = isJpeg ? 'image/jpeg' : 'image/png';
+	let blob;
+	try {
+		blob =
+			typeof canvas.convertToBlob === 'function'
+				? await canvas.convertToBlob({ type, quality: isJpeg ? quality : undefined })
+				: await new Promise((resolve) => canvas.toBlob(resolve, type, isJpeg ? quality : undefined));
+	} catch {
+		throw tooLarge();
+	}
+	if (!blob) throw tooLarge();
 	return blob;
 }
