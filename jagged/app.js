@@ -690,6 +690,7 @@ class JaggedApp extends LitElement {
 					(v) => this._patch({ zoom: v }),
 					'zoom',
 				)}
+				<div class="zoom-box">
 				<label class="zoom-field ${s.zoom === 'custom' ? 'on' : ''}" title="Zoom: type a value from ${MIN_ZOOM}% to ${MAX_ZOOM}%">
 					<input
 						type="number"
@@ -718,6 +719,7 @@ class JaggedApp extends LitElement {
 							@input=${(e) => this._patch({ customZoom: sliderToZoom(Number(e.target.value)) })}
 						/>`
 					: nothing}
+				</div>
 				<span class="tip">
 					Drag the red band in <b>Source</b> or the seam in <b>Result</b> to move a cut. Drag the band edges, or the
 					result's ${vert ? 'bottom' : 'right'} edge, to change how much is cut out.${s.fullBleed
@@ -1697,8 +1699,8 @@ class JaggedApp extends LitElement {
 			display: flex;
 			flex-wrap: wrap;
 			align-items: center;
-			gap: 8px 10px;
-			padding: 8px 12px;
+			gap: 14px 10px;
+			padding: 8px 12px 14px;
 			border-bottom: 1px solid var(--line);
 			background: var(--panel);
 			flex: none;
@@ -1710,11 +1712,19 @@ class JaggedApp extends LitElement {
 			flex: none;
 			padding: 4px 10px;
 		}
-		.zoom-field {
-			display: inline-flex;
-			align-items: center;
+		/* % field with the custom-zoom slider tucked underneath, same width. The
+		   slider sits in the toolbar's bottom padding so showing it doesn't move
+		   anything. */
+		.zoom-box {
+			position: relative;
 			flex: none;
-			height: 28px;
+			width: 72px;
+		}
+		.zoom-field {
+			display: flex;
+			align-items: center;
+			width: 100%;
+			height: 30px;
 			padding: 0 8px 0 2px;
 			border: 1px solid var(--line);
 			border-radius: 8px;
@@ -1731,21 +1741,59 @@ class JaggedApp extends LitElement {
 			box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
 		}
 		.zoom-slider {
-			flex: 0 1 140px;
-			min-width: 80px;
-			height: 16px;
+			position: absolute;
+			left: 0;
+			top: calc(100% + 2px);
+			width: 100%;
+			height: 10px;
 			margin: 0;
-			accent-color: var(--accent);
-			opacity: 0.75;
+			padding: 0;
+			background: transparent;
+			-webkit-appearance: none;
+			appearance: none;
+			opacity: 0.8;
 			cursor: pointer;
 		}
 		.zoom-slider:hover,
 		.zoom-slider:focus-visible {
 			opacity: 1;
 		}
+		.zoom-slider:focus-visible {
+			outline: 2px solid var(--accent);
+			outline-offset: 1px;
+			border-radius: 4px;
+		}
+		.zoom-slider::-webkit-slider-runnable-track {
+			height: 3px;
+			border-radius: 2px;
+			background: var(--line);
+		}
+		.zoom-slider::-webkit-slider-thumb {
+			-webkit-appearance: none;
+			width: 10px;
+			height: 10px;
+			margin-top: -3.5px;
+			border: 0;
+			border-radius: 50%;
+			background: var(--accent);
+		}
+		.zoom-slider::-moz-range-track {
+			height: 3px;
+			border-radius: 2px;
+			background: var(--line);
+		}
+		.zoom-slider::-moz-range-thumb {
+			width: 10px;
+			height: 10px;
+			border: 0;
+			border-radius: 50%;
+			background: var(--accent);
+		}
 		.zoom-field input {
-			width: 44px;
-			height: 26px;
+			flex: 1;
+			min-width: 0;
+			width: auto;
+			height: 28px;
 			border: 0;
 			background: transparent;
 			padding: 0 2px;
@@ -1884,7 +1932,7 @@ class JaggedApp extends LitElement {
 				padding-right: 12px;
 			}
 			.toolbar {
-				padding: 8px;
+				padding: 8px 8px 14px;
 			}
 			.lbl {
 				width: 68px;
