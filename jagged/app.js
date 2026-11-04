@@ -519,7 +519,12 @@ class JaggedApp extends LitElement {
 			<div class="seg ${cls}">
 				${options.map(
 					([val, label, title]) =>
-						html`<button class=${val === value ? 'on' : ''} title=${title || label} @click=${() => onPick(val)}>
+						html`<button
+							class=${val === value ? 'on' : ''}
+							title=${title || label}
+							data-label=${label}
+							@click=${() => onPick(val)}
+						>
 							${label}
 						</button>`,
 				)}
@@ -1223,15 +1228,25 @@ class JaggedApp extends LitElement {
 			background: var(--bg);
 		}
 		.seg button {
-			flex: 1;
-			min-width: 0;
+			/* Size to the label (never truncate) and share any spare room. */
+			flex: 1 1 auto;
+			display: inline-grid;
+			place-items: center;
 			border: 0;
 			border-radius: 6px;
-			padding: 3px 6px;
+			padding: 3px 8px;
 			background: transparent;
 			white-space: nowrap;
+		}
+		/* Invisible bold copy of the label so the button is already wide enough
+		   for the bold "selected" style and doesn't grow when clicked. */
+		.seg button::after {
+			content: attr(data-label);
+			font-weight: 600;
+			height: 0;
 			overflow: hidden;
-			text-overflow: ellipsis;
+			visibility: hidden;
+			pointer-events: none;
 		}
 		.seg button.on {
 			background: var(--panel);
@@ -1434,6 +1449,7 @@ class JaggedApp extends LitElement {
 			flex: none;
 		}
 		.seg.zoom button {
+			flex: none;
 			padding: 4px 10px;
 		}
 		.zoom-field {
