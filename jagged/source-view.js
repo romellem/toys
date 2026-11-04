@@ -74,22 +74,27 @@ export class JaggedSourceView extends LitElement {
 				fill: rgb(220 38 38);
 				stroke: #fff;
 			}
+			/* "✂ N px removed" label. HTML rather than SVG text so it can wrap
+			   when the image is narrow (e.g. on phones). */
 			.pill {
+				position: absolute;
+				transform: translate(-50%, -50%);
+				box-sizing: border-box;
+				width: max-content;
+				padding: 2px 8px;
+				border: 1.5px solid #fff;
+				border-radius: 10px;
+				background: rgb(220 38 38 / 0.85);
+				color: #fff;
+				font: 600 12px/1.25 system-ui, -apple-system, sans-serif;
+				text-align: center;
+				overflow-wrap: anywhere;
 				pointer-events: none;
+				user-select: none;
+				-webkit-user-select: none;
 			}
-			.pill rect {
-				fill: rgb(220 38 38);
-				stroke: #fff;
-				stroke-width: 1.5;
-			}
-			.cut:not(.sel) .pill rect {
-				fill: rgb(220 38 38 / 0.8);
-			}
-			.pill text {
-				font: 600 12px system-ui, -apple-system, sans-serif;
-				fill: #fff;
-				text-anchor: middle;
-				dominant-baseline: central;
+			.pill.sel {
+				background: rgb(220 38 38);
 			}
 			.boundary {
 				stroke: var(--accent);
@@ -182,6 +187,11 @@ export class JaggedSourceView extends LitElement {
 							(c) => this._renderCut(c, z),
 						)}
 					</svg>
+					${repeat(
+						sc.cuts,
+						(c) => c.id,
+						(c) => this._renderLabel(c, z, W * z),
+					)}
 				</div>
 			</div>
 		`;
@@ -210,11 +220,6 @@ export class JaggedSourceView extends LitElement {
 		const cursor = stack === 'vertical' ? 'ns-resize' : 'ew-resize';
 		const [ax, ay] = toXY(stack, uc, c.a);
 		const [bx, by] = toXY(stack, uc, c.b);
-		const [lx, ly] = toXY(stack, uc, (c.a + c.b) / 2);
-		const removed = c.b - c.a;
-		const pillText = `✂ ${removed.toLocaleString()} px removed`;
-		// Rough text width; good enough to size the background pill.
-		const pillW = pillText.length * 6.6 + 18;
 
 		return svg`
 			<g class="cut ${sel ? 'sel' : ''}">
@@ -228,12 +233,21 @@ export class JaggedSourceView extends LitElement {
 				<circle class="knob" cx=${ax * z} cy=${ay * z} r="6" style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'a')}></circle>
 				<polyline class="hit" points=${line(c.b)} style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'b')}></polyline>
 				<circle class="knob" cx=${bx * z} cy=${by * z} r="6" style="cursor:${cursor}" @pointerdown=${(e) => this._down(e, c, 'b')}></circle>
-				<g class="pill" transform="translate(${lx * z} ${ly * z})">
-					<rect x=${-pillW / 2} y="-11" width=${pillW} height="22" rx="11"></rect>
-					<text>${pillText}</text>
-				</g>
 			</g>
 		`;
+	}
+
+	_renderLabel(c, z, stageW) {
+		const { stack, layout } = this.scene;
+		const [lx, ly] = toXY(stack, layout.cross / 2, (c.a + c.b) / 2);
+		const cx = lx * z;
+		// The label is centred on cx, so cap its width at twice the distance to
+		// the nearest side; it wraps instead of spilling out of the image.
+		const maxW = Math.max(48, 2 * Math.min(cx, stageW - cx) - 8);
+		const sel = c.id === this.selectedId;
+		return html`<div class="pill ${sel ? 'sel' : ''}" style="left:${cx}px;top:${ly * z}px;max-width:${maxW}px">
+			✂ ${(c.b - c.a).toLocaleString()}&nbsp;px removed
+		</div>`;
 	}
 
 	_mainAt(e) {
