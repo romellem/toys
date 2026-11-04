@@ -49,6 +49,13 @@ const DEFAULTS = {
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 200;
+// The zoom slider is logarithmic so small zooms (where long screenshots live)
+// get as much travel as large ones.
+const ZOOM_SLIDER_STEPS = 1000;
+const zoomToSlider = (pct) =>
+	Math.round((ZOOM_SLIDER_STEPS * Math.log(pct / MIN_ZOOM)) / Math.log(MAX_ZOOM / MIN_ZOOM));
+const sliderToZoom = (t) =>
+	Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(MIN_ZOOM * (MAX_ZOOM / MIN_ZOOM) ** (t / ZOOM_SLIDER_STEPS))));
 // Room the result pane keeps for its "drag to resize" handle.
 const RESULT_HANDLE = 22;
 
@@ -83,6 +90,16 @@ function saveSettings(settings) {
 }
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+/** True for elements that use the keyboard themselves (text fields, sliders…). */
+function isTextEntry(el) {
+	if (!el || !el.tagName) return false;
+	if (el.isContentEditable) return true;
+	const tag = el.tagName;
+	if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+	if (tag === 'INPUT') return !['checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file'].includes(el.type);
+	return false;
+}
 
 async function loadImage(file) {
 	const url = URL.createObjectURL(file);
@@ -134,10 +151,12 @@ class JaggedApp extends LitElement {
 		this._onPaste = this._onPaste.bind(this);
 		this._onDragOver = this._onDragOver.bind(this);
 		this._onDrop = this._onDrop.bind(this);
+		this._onKeyDown = this._onKeyDown.bind(this);
 	}
 
 	connectedCallback() {
 		super.connectedCallback();
+		window.addEventListener('keydown', this._onKeyDown);
 		window.addEventListener('paste', this._onPaste);
 		window.addEventListener('dragover', this._onDragOver);
 		window.addEventListener('drop', this._onDrop);
@@ -145,6 +164,7 @@ class JaggedApp extends LitElement {
 
 	disconnectedCallback() {
 		super.disconnectedCallback();
+		window.removeEventListener('keydown', this._onKeyDown);
 		window.removeEventListener('paste', this._onPaste);
 		window.removeEventListener('dragover', this._onDragOver);
 		window.removeEventListener('drop', this._onDrop);
@@ -379,6 +399,55 @@ class JaggedApp extends LitElement {
 		this.cuts = [...this.cuts, cut];
 		this.selectedCut = cut.id;
 		this._cutsTouched = true;
+	}
+
+	/**
+	 * Keyboard control of the selected cut: arrows nudge it 1px (10px with
+	 * Shift), Backspace/Delete removes it, Escape deselects it. Arrows follow the
+	 * screen: along the cut's axis they slide it, across it they shift the
+	 * jagged part sideways (only when it has insets).
+	 */
+	_onKeyDown(e) {
+		if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+		const scene = this._scene;
+		if (!scene || !this.selectedCut) return;
+		// Leave typing and native control keys alone (events are retargeted out
+		// of shadow DOM, so look at the real target).
+		if (isTextEntry(e.composedPath()[0])) return;
+		const cut = scene.cuts.find((c) => c.id === this.selectedCut);
+		if (!cut) return;
+
+		if (e.key === 'Backspace' || e.key === 'Delete') {
+			e.preventDefault();
+			const n = scene.cuts.indexOf(cut) + 1;
+			this._removeCut(cut.id);
+			this._flash(`Cut ${n} removed.`);
+			return;
+		}
+		if (e.key === 'Escape') {
+			this.selectedCut = null;
+			return;
+		}
+
+		const step = e.shiftKey ? 10 : 1;
+		const dir = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key];
+		if (!dir) return;
+		const [dx, dy] = [dir[0] * step, dir[1] * step];
+		const vert = scene.stack === 'vertical';
+		const dMain = vert ? dy : dx;
+		const dCross = vert ? dx : dy;
+		const vals = {};
+		if (dMain) {
+			vals.a = cut.a + dMain;
+			vals.b = cut.b + dMain;
+		}
+		if (dCross) {
+			// Full-bleed cuts span the whole width; nothing to move sideways.
+			if (!cut.bleed) return;
+			vals.inL = cut.L + dCross;
+		}
+		e.preventDefault();
+		this._updateCut(cut.id, 'move', vals);
 	}
 
 	_removeCut(id) {
@@ -636,11 +705,25 @@ class JaggedApp extends LitElement {
 						@change=${(e) => this._setZoomPercent(e.target.value)}
 					/><span>%</span>
 				</label>
+				${s.zoom === 'custom'
+					? html`<input
+							class="zoom-slider"
+							type="range"
+							min="0"
+							max=${ZOOM_SLIDER_STEPS}
+							step="1"
+							aria-label="Zoom"
+							title="Zoom"
+							.value=${String(zoomToSlider(s.customZoom))}
+							@input=${(e) => this._patch({ customZoom: sliderToZoom(Number(e.target.value)) })}
+						/>`
+					: nothing}
 				<span class="tip">
 					Drag the red band in <b>Source</b> or the seam in <b>Result</b> to move a cut. Drag the band edges, or the
 					result's ${vert ? 'bottom' : 'right'} edge, to change how much is cut out.${s.fullBleed
 						? ''
 						: ` Drag the band's ${vert ? 'left and right' : 'top and bottom'} sides to set the insets.`}
+					Selected cut: <kbd>←↑↓→</kbd> nudge (<kbd>⇧</kbd> 10px), <kbd>⌫</kbd> delete.
 				</span>
 			</div>
 			<div class="panes ${vert ? 'cols' : 'rows'}">
@@ -798,7 +881,13 @@ class JaggedApp extends LitElement {
 								cuts,
 								(c) => c.id,
 								(c, i) => html`
-									<div class="cut ${c.id === this.selectedCut ? 'sel' : ''}" @click=${() => (this.selectedCut = c.id)}>
+									<div
+										class="cut ${c.id === this.selectedCut ? 'sel' : ''}"
+										tabindex="0"
+										aria-label="Cut ${i + 1}"
+										@click=${() => (this.selectedCut = c.id)}
+										@focus=${() => (this.selectedCut = c.id)}
+									>
 										<span class="cut-name">${i + 1}</span>
 										<input
 											type="number"
@@ -1465,6 +1554,13 @@ class JaggedApp extends LitElement {
 			border-color: var(--accent);
 			box-shadow: inset 0 0 0 1px var(--accent);
 		}
+		.cut:focus {
+			outline: none;
+		}
+		.cut:focus-visible {
+			outline: 2px solid var(--accent);
+			outline-offset: 2px;
+		}
 		.cut-name {
 			width: 18px;
 			height: 18px;
@@ -1633,6 +1729,19 @@ class JaggedApp extends LitElement {
 		.zoom-field:focus-within {
 			border-color: var(--accent);
 			box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+		}
+		.zoom-slider {
+			flex: 0 1 140px;
+			min-width: 80px;
+			height: 16px;
+			margin: 0;
+			accent-color: var(--accent);
+			opacity: 0.75;
+			cursor: pointer;
+		}
+		.zoom-slider:hover,
+		.zoom-slider:focus-visible {
+			opacity: 1;
 		}
 		.zoom-field input {
 			width: 44px;
