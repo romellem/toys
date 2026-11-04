@@ -1,0 +1,1363 @@
+import { LitElement, html, css, nothing, repeat, live } from 'lit';
+import {
+	PRESETS,
+	SHAPES,
+	axisInfo,
+	boundaryCut,
+	buildScene,
+	computeLayout,
+	defaultCuts,
+	effectiveAngle,
+	iconPath,
+	makeCut,
+	newId,
+	randomSeed,
+} from './geometry.js';
+import { exportBlob } from './render.js';
+import { makeSampleFile } from './sample.js';
+import './source-view.js';
+import './result-view.js';
+
+const STORAGE_KEY = 'jagged:settings:v1';
+
+const DEFAULTS = {
+	axisMode: 'horizontal', // 'horizontal' | 'vertical' | 'custom'
+	customAngle: 10,
+	preset: 'sharp',
+	shape: 'zigzag',
+	period: 32,
+	depth: 16,
+	gap: 32,
+	gapColor: '#e9ecef',
+	gapTransparent: false,
+	shadow: true,
+	shadowBlur: 12,
+	shadowOpacity: 35,
+	shadowOffset: 3,
+	shadowColor: '#000000',
+	matchSize: true,
+	align: 'center',
+	format: 'png',
+	quality: 92,
+	exportScale: 1,
+};
+
+const SWATCHES = ['#ffffff', '#e9ecef', '#adb5bd', '#343a40', '#000000'];
+
+function loadSettings() {
+	try {
+		const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+		const out = { ...DEFAULTS };
+		for (const key of Object.keys(DEFAULTS)) {
+			if (key in saved && typeof saved[key] === typeof DEFAULTS[key]) out[key] = saved[key];
+		}
+		return out;
+	} catch {
+		return { ...DEFAULTS };
+	}
+}
+
+function saveSettings(settings) {
+	try {
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+	} catch {
+		// Storage can be unavailable (private mode etc.); settings just won't persist.
+	}
+}
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+async function loadImage(file) {
+	const url = URL.createObjectURL(file);
+	const img = new Image();
+	img.src = url;
+	try {
+		await img.decode();
+	} catch (err) {
+		URL.revokeObjectURL(url);
+		throw err;
+	}
+	return {
+		id: newId('img'),
+		name: file.name || 'pasted-image.png',
+		url,
+		img,
+		width: img.naturalWidth,
+		height: img.naturalHeight,
+	};
+}
+
+class JaggedApp extends LitElement {
+	static properties = {
+		images: { state: true },
+		cuts: { state: true },
+		settings: { state: true },
+		selectedCut: { state: true },
+		dragOver: { state: true },
+		toast: { state: true },
+		busy: { state: true },
+	};
+
+	constructor() {
+		super();
+		this.images = [];
+		this.cuts = [];
+		this.settings = loadSettings();
+		this.selectedCut = null;
+		this.dragOver = false;
+		this.toast = '';
+		this.busy = false;
+		this._scene = null;
+		// Once the user edits cuts we stop replacing them with defaults.
+		this._cutsTouched = false;
+		this._onPaste = this._onPaste.bind(this);
+		this._onDragOver = this._onDragOver.bind(this);
+		this._onDrop = this._onDrop.bind(this);
+	}
+
+	connectedCallback() {
+		super.connectedCallback();
+		window.addEventListener('paste', this._onPaste);
+		window.addEventListener('dragover', this._onDragOver);
+		window.addEventListener('drop', this._onDrop);
+	}
+
+	disconnectedCallback() {
+		super.disconnectedCallback();
+		window.removeEventListener('paste', this._onPaste);
+		window.removeEventListener('dragover', this._onDragOver);
+		window.removeEventListener('drop', this._onDrop);
+	}
+
+	willUpdate(changed) {
+		if (!changed.has('images') && !changed.has('cuts') && !changed.has('settings')) return;
+		this._scene = this.images.length
+			? buildScene({ images: this.images, cuts: this.cuts, settings: this.settings })
+			: null;
+	}
+
+	// --- State helpers -------------------------------------------------------
+
+	get _stack() {
+		return axisInfo(effectiveAngle(this.settings)).stack;
+	}
+
+	_layout(settings = this.settings, images = this.images) {
+		const { stack } = axisInfo(effectiveAngle(settings));
+		return computeLayout(images, stack, settings.matchSize, settings.align);
+	}
+
+	_patch(patch) {
+		const prev = this.settings;
+		const next = { ...prev, ...patch };
+		this.settings = next;
+		saveSettings(next);
+		if (!this.images.length) return;
+		const prevStack = axisInfo(effectiveAngle(prev)).stack;
+		const nextStack = axisInfo(effectiveAngle(next)).stack;
+		if (prevStack !== nextStack || prev.matchSize !== next.matchSize) this._resetCuts(next);
+	}
+
+	_resetCuts(settings = this.settings) {
+		if (!this.images.length) {
+			this.cuts = [];
+			this.selectedCut = null;
+			return;
+		}
+		this.cuts = defaultCuts(this._layout(settings), settings.depth);
+		this.selectedCut = this.cuts.length ? this.cuts[this.cuts.length - 1].id : null;
+		this._cutsTouched = false;
+	}
+
+	_flash(msg) {
+		this.toast = msg;
+		clearTimeout(this._toastTimer);
+		this._toastTimer = setTimeout(() => (this.toast = ''), 3000);
+	}
+
+	// --- Images --------------------------------------------------------------
+
+	async _addFiles(fileList) {
+		const files = [...fileList].filter((f) => f.type.startsWith('image/'));
+		if (!files.length) {
+			this._flash('No images found in what was dropped/pasted.');
+			return;
+		}
+		this.busy = true;
+		try {
+			const loaded = [];
+			for (const f of files) {
+				try {
+					loaded.push(await loadImage(f));
+				} catch {
+					this._flash(`Couldn't read ${f.name || 'that image'}.`);
+				}
+			}
+			if (!loaded.length) return;
+			const prevCount = this.images.length;
+			this.images = [...this.images, ...loaded];
+			if (prevCount === 0 || !this._cutsTouched) {
+				this._resetCuts();
+			} else {
+				// Keep the user's cuts; add a seam where each new image joins.
+				const layout = this._layout();
+				const sorted = [...this.cuts].sort((p, q) => p.a - q.a);
+				let minA = sorted.length ? sorted[sorted.length - 1].b : 0;
+				const extra = [];
+				for (const bd of layout.boundaries.slice(prevCount - 1)) {
+					const cut = boundaryCut(bd, this.settings.depth, minA);
+					extra.push(cut);
+					minA = cut.b;
+				}
+				this.cuts = [...this.cuts, ...extra];
+			}
+		} finally {
+			this.busy = false;
+		}
+	}
+
+	_removeImage(id) {
+		const im = this.images.find((i) => i.id === id);
+		if (im) URL.revokeObjectURL(im.url);
+		this.images = this.images.filter((i) => i.id !== id);
+		this._resetCuts();
+	}
+
+	_moveImage(index, dir) {
+		const j = index + dir;
+		if (j < 0 || j >= this.images.length) return;
+		const next = [...this.images];
+		[next[index], next[j]] = [next[j], next[index]];
+		this.images = next;
+		this._resetCuts();
+	}
+
+	_clearImages() {
+		for (const im of this.images) URL.revokeObjectURL(im.url);
+		this.images = [];
+		this._resetCuts();
+	}
+
+	_pick() {
+		this.renderRoot.querySelector('#file')?.click();
+	}
+
+	async _sample() {
+		this._addFiles([await makeSampleFile()]);
+	}
+
+	_onPaste(e) {
+		const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+		if (!files.length) return;
+		e.preventDefault();
+		this._addFiles(files);
+	}
+
+	_onDragOver(e) {
+		if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+		e.preventDefault();
+		e.dataTransfer.dropEffect = 'copy';
+		this.dragOver = true;
+		clearTimeout(this._dragTimer);
+		this._dragTimer = setTimeout(() => (this.dragOver = false), 200);
+	}
+
+	_onDrop(e) {
+		if (!e.dataTransfer?.files?.length) return;
+		e.preventDefault();
+		this.dragOver = false;
+		this._addFiles(e.dataTransfer.files);
+	}
+
+	// --- Cuts ----------------------------------------------------------------
+
+	_sortedCuts() {
+		return [...this.cuts].sort((p, q) => p.a - q.a);
+	}
+
+	/** Applies an edit to a cut, keeping it inside the image and off its neighbours. */
+	_updateCut(id, mode, a, b) {
+		const scene = this._scene || buildScene({ images: this.images, cuts: this.cuts, settings: this.settings });
+		if (!scene) return;
+		const L = scene.layout.length;
+		const sorted = this._sortedCuts();
+		const i = sorted.findIndex((c) => c.id === id);
+		if (i < 0) return;
+		const cur = sorted[i];
+		const lo = i > 0 ? sorted[i - 1].b : 0;
+		const hi = i < sorted.length - 1 ? sorted[i + 1].a : L;
+		let na = cur.a;
+		let nb = cur.b;
+		if (mode === 'move') {
+			const w = cur.b - cur.a;
+			na = clamp(Math.round(a), lo, hi - w);
+			nb = na + w;
+		} else if (mode === 'a') {
+			na = clamp(Math.round(a), lo, cur.b);
+		} else {
+			nb = clamp(Math.round(b), cur.a, hi);
+		}
+		if (!Number.isFinite(na) || !Number.isFinite(nb)) return;
+		if (na === cur.a && nb === cur.b) return;
+		this.cuts = this.cuts.map((c) => (c.id === id ? { ...c, a: na, b: nb } : c));
+		this._cutsTouched = true;
+	}
+
+	_onCutChange(e) {
+		const { id, mode, a, b } = e.detail;
+		this._updateCut(id, mode, a, b);
+	}
+
+	_addCut() {
+		const scene = this._scene;
+		if (!scene) return;
+		const L = scene.layout.length;
+		const sorted = this._sortedCuts();
+		const spans = [];
+		let prev = 0;
+		for (const c of sorted) {
+			spans.push([prev, c.a]);
+			prev = c.b;
+		}
+		spans.push([prev, L]);
+		const [s0, s1] = spans.reduce((best, sp) => (sp[1] - sp[0] > best[1] - best[0] ? sp : best));
+		const span = s1 - s0;
+		if (span < 8) {
+			this._flash('No room left for another cut.');
+			return;
+		}
+		const w = Math.max(4, Math.round(span * 0.3));
+		const mid = (s0 + s1) / 2;
+		const cut = makeCut(mid - w / 2, mid + w / 2);
+		this.cuts = [...this.cuts, cut];
+		this.selectedCut = cut.id;
+		this._cutsTouched = true;
+	}
+
+	_removeCut(id) {
+		this.cuts = this.cuts.filter((c) => c.id !== id);
+		if (this.selectedCut === id) this.selectedCut = null;
+		this._cutsTouched = true;
+	}
+
+	/** Sets the output length by changing how much the selected (or last) cut removes. */
+	_setOutputLength(n) {
+		const scene = this._scene;
+		if (!scene || !scene.cuts.length || !Number.isFinite(n)) return;
+		const cut = scene.cuts.find((c) => c.id === this.selectedCut) || scene.cuts[scene.cuts.length - 1];
+		const delta = Math.round(n) - scene.outLength;
+		this._updateCut(cut.id, 'b', cut.a, cut.b - delta);
+		// Re-render even if nothing changed so the input snaps back to the real value.
+		this.requestUpdate();
+		this.updateComplete.then(() => {
+			if (this._scene && this._scene.outLength !== Math.round(n)) {
+				this._flash(`That's as far as the selected cut can go (${this._scene.outLength}px).`);
+			}
+		});
+	}
+
+	_reroll() {
+		this.cuts = this.cuts.map((c) => ({ ...c, seed: randomSeed() }));
+	}
+
+	// --- Edge style ----------------------------------------------------------
+
+	_applyPreset(p) {
+		this._patch({ preset: p.id, shape: p.shape, period: p.period, depth: p.depth });
+	}
+
+	// --- Export --------------------------------------------------------------
+
+	_baseName() {
+		const name = this.images[0]?.name || 'screenshot';
+		return name.replace(/\.[a-z0-9]+$/i, '') + '-jagged';
+	}
+
+	async _download() {
+		const scene = this._scene;
+		if (!scene) return;
+		const s = this.settings;
+		this.busy = true;
+		try {
+			const blob = await exportBlob(scene, { format: s.format, quality: s.quality / 100, scale: s.exportScale });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = `${this._baseName()}.${s.format === 'jpeg' ? 'jpg' : 'png'}`;
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			setTimeout(() => URL.revokeObjectURL(url), 10000);
+		} catch (err) {
+			this._flash(err.message || 'Export failed.');
+		} finally {
+			this.busy = false;
+		}
+	}
+
+	async _copy() {
+		const scene = this._scene;
+		if (!scene) return;
+		if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+			this._flash('This browser cannot copy images to the clipboard.');
+			return;
+		}
+		try {
+			// Pass a promise so Safari keeps the user-gesture context.
+			const blob = exportBlob(scene, { format: 'png', scale: this.settings.exportScale });
+			await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+			this._flash('Copied PNG to the clipboard.');
+		} catch (err) {
+			this._flash(`Copy failed: ${err.message || err}`);
+		}
+	}
+
+	// --- Render --------------------------------------------------------------
+
+	_range(label, key, min, max, { step = 1, unit = 'px', onSet } = {}) {
+		const v = this.settings[key];
+		const set = (raw) => {
+			const n = Number(raw);
+			if (Number.isFinite(n)) {
+				const val = clamp(n, min, max);
+				if (onSet) onSet(val);
+				else this._patch({ [key]: val });
+			}
+			this.requestUpdate();
+		};
+		return html`
+			<div class="row">
+				<span class="lbl">${label}</span>
+				<input
+					type="range"
+					min=${min}
+					max=${max}
+					step=${step}
+					.value=${live(String(v))}
+					@input=${(e) => set(e.target.value)}
+				/>
+				<span class="num">
+					<input
+						type="number"
+						min=${min}
+						max=${max}
+						step=${step}
+						.value=${live(String(v))}
+						@change=${(e) => set(e.target.value)}
+					/><span class="unit">${unit}</span>
+				</span>
+			</div>
+		`;
+	}
+
+	_seg(options, value, onPick) {
+		return html`
+			<div class="seg">
+				${options.map(
+					([val, label, title]) =>
+						html`<button class=${val === value ? 'on' : ''} title=${title || label} @click=${() => onPick(val)}>
+							${label}
+						</button>`,
+				)}
+			</div>
+		`;
+	}
+
+	render() {
+		const scene = this._scene;
+		return html`
+			<aside class="sidebar">
+				<header class="brand">
+					<h1>
+						<svg viewBox="0 0 32 32" aria-hidden="true">
+							<path d="M3 3h26v10l-4.3 4-4.4-4-4.3 4-4.4-4-4.3 4-4.3-4z" fill="currentColor"></path>
+							<path d="M3 29h26v-7l-4.3 4-4.4-4-4.3 4-4.4-4-4.3 4-4.3-4z" fill="currentColor" opacity=".55"></path>
+						</svg>
+						jagged
+					</h1>
+					<p>Cut the boring middle out of a screenshot.</p>
+				</header>
+				${this._renderImages()} ${this._renderDirection()} ${this._renderEdge()} ${this._renderGap()}
+				${this._renderShadow()} ${this._renderCuts()} ${this._renderExport()}
+			</aside>
+			<main class=${scene && scene.stack === 'horizontal' ? 'rows' : 'cols'}>
+				${scene
+					? html`
+							<jagged-source-view
+								.scene=${scene}
+								.selectedId=${this.selectedCut}
+								@cut-change=${this._onCutChange}
+								@cut-select=${(e) => (this.selectedCut = e.detail.id)}
+							></jagged-source-view>
+							<jagged-result-view
+								.scene=${scene}
+								.selectedId=${this.selectedCut}
+								@cut-change=${this._onCutChange}
+								@cut-select=${(e) => (this.selectedCut = e.detail.id)}
+							></jagged-result-view>
+						`
+					: this._renderEmpty()}
+			</main>
+			<input
+				id="file"
+				type="file"
+				accept="image/*"
+				multiple
+				hidden
+				@change=${(e) => {
+					this._addFiles(e.target.files);
+					e.target.value = '';
+				}}
+			/>
+			${this.dragOver ? html`<div class="drop-overlay"><div>Drop images to add them</div></div>` : nothing}
+			${this.toast ? html`<div class="toast" role="status">${this.toast}</div>` : nothing}
+		`;
+	}
+
+	_renderEmpty() {
+		return html`
+			<div class="empty" @click=${this._pick}>
+				<div class="empty-card">
+					<svg viewBox="0 0 120 120" aria-hidden="true">
+						<rect x="22" y="8" width="76" height="104" rx="6" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="6 5" opacity=".35"></rect>
+						<path d="M28 14h64v34l-8 7-8-7-8 7-8-7-8 7-8-7-8 7-8-7z" fill="var(--accent)" opacity=".9"></path>
+						<path d="M28 106h64V76l-8 7-8-7-8 7-8-7-8 7-8-7-8 7-8-7z" fill="var(--accent)" opacity=".55"></path>
+					</svg>
+					<h2>Drop screenshots here</h2>
+					<p>Paste with <kbd>⌘</kbd><kbd>V</kbd>, drop files, or click to choose. Add several images to stitch them together.</p>
+					<div class="btn-row center">
+						<button class="primary" @click=${(e) => (e.stopPropagation(), this._pick())}>Choose images…</button>
+						<button @click=${(e) => (e.stopPropagation(), this._sample())}>Try a sample</button>
+					</div>
+				</div>
+			</div>
+		`;
+	}
+
+	_renderImages() {
+		const s = this.settings;
+		const n = this.images.length;
+		const vert = this._stack === 'vertical';
+		return html`
+			<section>
+				<h2>
+					Images
+					${n ? html`<button class="link" @click=${this._clearImages}>Clear</button>` : nothing}
+				</h2>
+				${n
+					? html`<div class="images">
+							${repeat(
+								this.images,
+								(im) => im.id,
+								(im, i) => html`
+									<div class="img-row">
+										<img src=${im.url} alt="" />
+										<div class="img-meta">
+											<div class="img-name" title=${im.name}>${im.name}</div>
+											<div class="img-dims">${im.width} × ${im.height}</div>
+										</div>
+										<div class="img-actions">
+											<button class="icon" ?disabled=${i === 0} title="Move earlier" @click=${() => this._moveImage(i, -1)}>
+												${vert ? '↑' : '←'}
+											</button>
+											<button class="icon" ?disabled=${i === n - 1} title="Move later" @click=${() => this._moveImage(i, 1)}>
+												${vert ? '↓' : '→'}
+											</button>
+											<button class="icon danger" title="Remove" @click=${() => this._removeImage(im.id)}>✕</button>
+										</div>
+									</div>
+								`,
+							)}
+						</div>`
+					: nothing}
+				<div class="btn-row">
+					<button @click=${this._pick} ?disabled=${this.busy}>${n ? 'Add more…' : 'Add images…'}</button>
+					${n ? nothing : html`<button @click=${this._sample}>Try a sample</button>`}
+				</div>
+				<p class="hint">Or paste (⌘V) / drop files anywhere. Images are joined end to end in this order.</p>
+				${n > 1
+					? html`
+							<label class="check">
+								<input type="checkbox" .checked=${live(s.matchSize)} @change=${(e) => this._patch({ matchSize: e.target.checked })} />
+								Scale images to the same ${vert ? 'width' : 'height'}
+							</label>
+							${s.matchSize
+								? nothing
+								: html`<div class="row">
+										<span class="lbl">Align</span>
+										${this._seg(
+											[
+												['start', vert ? 'Left' : 'Top'],
+												['center', 'Center'],
+												['end', vert ? 'Right' : 'Bottom'],
+											],
+											s.align,
+											(v) => this._patch({ align: v }),
+										)}
+									</div>`}
+						`
+					: nothing}
+			</section>
+		`;
+	}
+
+	_renderDirection() {
+		const s = this.settings;
+		return html`
+			<section>
+				<h2>Cut direction</h2>
+				${this._seg(
+					[
+						['horizontal', '— Horizontal', 'Cut across: removes a vertical slice'],
+						['vertical', '| Vertical', 'Cut top to bottom: removes a horizontal slice'],
+						['custom', '⟋ Angle', 'Cut at a custom angle'],
+					],
+					s.axisMode,
+					(v) => this._patch({ axisMode: v }),
+				)}
+				${s.axisMode === 'custom'
+					? html`
+							${this._range('Angle', 'customAngle', -90, 90, { unit: '°' })}
+							<p class="hint">
+								0° is flat, 90° is upright. Within 45° of flat the cut removes rows; steeper angles remove columns (and
+								reset the cuts).
+							</p>
+						`
+					: nothing}
+			</section>
+		`;
+	}
+
+	_renderEdge() {
+		const s = this.settings;
+		const custom = (patch) => this._patch({ ...patch, preset: 'custom' });
+		return html`
+			<section>
+				<h2>Edge</h2>
+				<div class="presets">
+					${PRESETS.map(
+						(p) => html`
+							<button class="preset ${s.preset === p.id ? 'on' : ''}" title=${p.label} @click=${() => this._applyPreset(p)}>
+								<svg viewBox="0 0 64 22" aria-hidden="true"><path d=${iconPath(p)}></path></svg>
+								<span>${p.label}</span>
+							</button>
+						`,
+					)}
+				</div>
+				<div class="row">
+					<span class="lbl">Shape</span>
+					<select @change=${(e) => custom({ shape: e.target.value })}>
+						${Object.entries(SHAPES).map(
+							([key, shape]) => html`<option value=${key} ?selected=${key === s.shape}>${shape.label}</option>`,
+						)}
+					</select>
+					${s.shape === 'torn'
+						? html`<button class="small" title="New random edge" @click=${this._reroll}>🎲 Re-tear</button>`
+						: nothing}
+				</div>
+				${this._range('Tooth width', 'period', 4, 240, { onSet: (v) => custom({ period: v }) })}
+				${this._range('Tooth depth', 'depth', 0, 120, { onSet: (v) => custom({ depth: v }) })}
+			</section>
+		`;
+	}
+
+	_renderGap() {
+		const s = this.settings;
+		return html`
+			<section>
+				<h2>Gap</h2>
+				${this._range('Size', 'gap', 0, 300)}
+				<div class="row">
+					<span class="lbl">Fill</span>
+					<input
+						type="color"
+						.value=${live(s.gapColor)}
+						?disabled=${s.gapTransparent}
+						@input=${(e) => this._patch({ gapColor: e.target.value })}
+					/>
+					<div class="swatches">
+						${SWATCHES.map(
+							(c) => html`<button
+								class="swatch ${!s.gapTransparent && s.gapColor.toLowerCase() === c ? 'on' : ''}"
+								style="background:${c}"
+								title=${c}
+								@click=${() => this._patch({ gapColor: c, gapTransparent: false })}
+							></button>`,
+						)}
+						<button
+							class="swatch clear ${s.gapTransparent ? 'on' : ''}"
+							title="Transparent (PNG only)"
+							@click=${() => this._patch({ gapTransparent: !s.gapTransparent })}
+						></button>
+					</div>
+				</div>
+				${s.gapTransparent
+					? html`<p class="hint">Transparent gaps export as PNG. JPG has no transparency, so it uses white.</p>`
+					: nothing}
+			</section>
+		`;
+	}
+
+	_renderShadow() {
+		const s = this.settings;
+		return html`
+			<section>
+				<h2>
+					<label class="check inline">
+						<input type="checkbox" .checked=${live(s.shadow)} @change=${(e) => this._patch({ shadow: e.target.checked })} />
+						Drop shadow
+					</label>
+				</h2>
+				${s.shadow
+					? html`
+							${this._range('Blur', 'shadowBlur', 0, 60)} ${this._range('Opacity', 'shadowOpacity', 0, 100, { unit: '%' })}
+							${this._range('Offset', 'shadowOffset', -30, 30)}
+							<div class="row">
+								<span class="lbl">Color</span>
+								<input type="color" .value=${live(s.shadowColor)} @input=${(e) => this._patch({ shadowColor: e.target.value })} />
+							</div>
+							${s.gap === 0 ? html`<p class="hint">The shadow shows in the gap, so set a gap size to see it.</p>` : nothing}
+						`
+					: nothing}
+			</section>
+		`;
+	}
+
+	_renderCuts() {
+		const scene = this._scene;
+		if (!scene) return nothing;
+		const vert = scene.stack === 'vertical';
+		const cuts = scene.cuts;
+		return html`
+			<section>
+				<h2>
+					Cuts
+					<button class="link" @click=${this._addCut}>+ Add cut</button>
+				</h2>
+				${cuts.length
+					? html`<div class="cuts">
+							${repeat(
+								cuts,
+								(c) => c.id,
+								(c, i) => html`
+									<div class="cut ${c.id === this.selectedCut ? 'sel' : ''}" @click=${() => (this.selectedCut = c.id)}>
+										<span class="cut-name">${i + 1}</span>
+										<input
+											type="number"
+											title="Cut starts at"
+											.value=${live(String(c.a))}
+											@change=${(e) => (this._updateCut(c.id, 'a', Number(e.target.value), c.b), this.requestUpdate())}
+										/>
+										<span class="to">→</span>
+										<input
+											type="number"
+											title="Cut ends at"
+											.value=${live(String(c.b))}
+											@change=${(e) => (this._updateCut(c.id, 'b', c.a, Number(e.target.value)), this.requestUpdate())}
+										/>
+										<span class="removed">−${(c.b - c.a).toLocaleString()}</span>
+										<button
+											class="icon danger"
+											title="Remove cut"
+											@click=${(e) => (e.stopPropagation(), this._removeCut(c.id))}
+										>
+											✕
+										</button>
+									</div>
+								`,
+							)}
+						</div>`
+					: html`<p class="hint">No cuts: the images are just joined together.</p>`}
+				${cuts.length
+					? html`
+							<div class="row">
+								<span class="lbl">Output ${vert ? 'height' : 'width'}</span>
+								<span class="num wide">
+									<input
+										type="number"
+										min="1"
+										.value=${live(String(scene.outLength))}
+										@change=${(e) => this._setOutputLength(Number(e.target.value))}
+									/><span class="unit">px</span>
+								</span>
+							</div>
+							<p class="hint">
+								Changing the output size grows or shrinks the selected cut. You can also drag the bands in the source,
+								or the seams and the far edge in the result.
+							</p>
+						`
+					: nothing}
+			</section>
+		`;
+	}
+
+	_renderExport() {
+		const s = this.settings;
+		const scene = this._scene;
+		const w = scene ? Math.round(scene.outWidth * s.exportScale) : 0;
+		const h = scene ? Math.round(scene.outHeight * s.exportScale) : 0;
+		return html`
+			<section class="export">
+				<h2>Export</h2>
+				<div class="row">
+					<span class="lbl">Format</span>
+					${this._seg(
+						[
+							['png', 'PNG'],
+							['jpeg', 'JPG'],
+						],
+						s.format,
+						(v) => this._patch({ format: v }),
+					)}
+				</div>
+				${s.format === 'jpeg' ? this._range('Quality', 'quality', 40, 100, { unit: '%' }) : nothing}
+				<div class="row">
+					<span class="lbl">Scale</span>
+					${this._seg(
+						[
+							[0.5, '0.5×'],
+							[1, '1×'],
+							[2, '2×'],
+						],
+						s.exportScale,
+						(v) => this._patch({ exportScale: v }),
+					)}
+				</div>
+				${scene ? html`<p class="hint size">${w.toLocaleString()} × ${h.toLocaleString()} px</p>` : nothing}
+				<div class="btn-row">
+					<button class="primary" ?disabled=${!scene || this.busy} @click=${this._download}>
+						Download ${s.format === 'jpeg' ? 'JPG' : 'PNG'}
+					</button>
+					<button ?disabled=${!scene} @click=${this._copy} title="Copy as PNG">Copy</button>
+				</div>
+			</section>
+		`;
+	}
+
+	static styles = css`
+		:host {
+			--accent: #4f46e5;
+			--bg: #f6f7f9;
+			--panel: #ffffff;
+			--pane-bg: #eef0f3;
+			--line: #dfe2e7;
+			--muted: #6b7280;
+			--text: #1f2328;
+			--input-bg: #ffffff;
+			--checker: #dde1e6;
+			--hover: #f1f3f6;
+
+			display: grid;
+			grid-template-columns: 320px minmax(0, 1fr);
+			height: 100vh;
+			color: var(--text);
+			background: var(--bg);
+			font-size: 13px;
+			position: relative;
+		}
+		@media (prefers-color-scheme: dark) {
+			:host {
+				--accent: #818cf8;
+				--bg: #16181d;
+				--panel: #1d2026;
+				--pane-bg: #121418;
+				--line: #2e323a;
+				--muted: #9aa1ac;
+				--text: #e6e8eb;
+				--input-bg: #262a31;
+				--checker: #1f2228;
+				--hover: #262a31;
+			}
+		}
+		* {
+			box-sizing: border-box;
+		}
+
+		/* Sidebar ------------------------------------------------------------ */
+		.sidebar {
+			background: var(--panel);
+			border-right: 1px solid var(--line);
+			overflow-y: auto;
+			min-height: 0;
+		}
+		.brand {
+			padding: 16px 16px 12px;
+			border-bottom: 1px solid var(--line);
+		}
+		.brand h1 {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			margin: 0;
+			font-size: 20px;
+			letter-spacing: -0.01em;
+		}
+		.brand h1 svg {
+			width: 24px;
+			height: 24px;
+			color: var(--accent);
+		}
+		.brand p {
+			margin: 4px 0 0;
+			color: var(--muted);
+		}
+		section {
+			padding: 14px 16px;
+			border-bottom: 1px solid var(--line);
+			display: flex;
+			flex-direction: column;
+			gap: 10px;
+		}
+		section h2 {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			margin: 0;
+			font-size: 11px;
+			font-weight: 700;
+			letter-spacing: 0.06em;
+			text-transform: uppercase;
+			color: var(--muted);
+		}
+		.hint {
+			margin: 0;
+			color: var(--muted);
+			font-size: 12px;
+			line-height: 1.4;
+		}
+		.hint.size {
+			font-variant-numeric: tabular-nums;
+			color: var(--text);
+		}
+
+		button {
+			font: inherit;
+			color: inherit;
+			background: var(--input-bg);
+			border: 1px solid var(--line);
+			border-radius: 7px;
+			padding: 6px 12px;
+			cursor: pointer;
+		}
+		button:hover:not(:disabled) {
+			background: var(--hover);
+		}
+		button:disabled {
+			opacity: 0.45;
+			cursor: default;
+		}
+		button.primary {
+			background: var(--accent);
+			border-color: var(--accent);
+			color: #fff;
+			font-weight: 600;
+		}
+		button.primary:hover:not(:disabled) {
+			background: color-mix(in srgb, var(--accent) 88%, #000);
+		}
+		button.small {
+			padding: 3px 8px;
+			font-size: 12px;
+			white-space: nowrap;
+		}
+		button.link {
+			border: 0;
+			background: none;
+			padding: 0;
+			color: var(--accent);
+			font-size: 12px;
+			font-weight: 600;
+			letter-spacing: 0;
+			text-transform: none;
+		}
+		button.link:hover:not(:disabled) {
+			background: none;
+			text-decoration: underline;
+		}
+		button.icon {
+			width: 24px;
+			height: 24px;
+			padding: 0;
+			display: inline-grid;
+			place-items: center;
+			font-size: 12px;
+			border-radius: 6px;
+		}
+		button.danger:hover:not(:disabled) {
+			color: #dc2626;
+		}
+		.btn-row {
+			display: flex;
+			gap: 8px;
+			flex-wrap: wrap;
+		}
+		.btn-row.center {
+			justify-content: center;
+		}
+		.export .btn-row .primary {
+			flex: 1;
+		}
+
+		.row {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			min-height: 26px;
+		}
+		.lbl {
+			flex: none;
+			width: 84px;
+			color: var(--text);
+		}
+		.row input[type='range'] {
+			flex: 1;
+			min-width: 0;
+			accent-color: var(--accent);
+		}
+		.row select {
+			flex: 1;
+		}
+		.num {
+			display: inline-flex;
+			align-items: center;
+			gap: 3px;
+			flex: none;
+		}
+		.unit {
+			color: var(--muted);
+			font-size: 11px;
+			width: 14px;
+		}
+		input[type='number'],
+		select {
+			font: inherit;
+			color: inherit;
+			background: var(--input-bg);
+			border: 1px solid var(--line);
+			border-radius: 6px;
+			padding: 3px 5px;
+		}
+		.num input {
+			width: 54px;
+			text-align: right;
+			font-variant-numeric: tabular-nums;
+		}
+		.num.wide input {
+			width: 80px;
+		}
+		input[type='color'] {
+			width: 34px;
+			height: 26px;
+			padding: 0 2px;
+			border: 1px solid var(--line);
+			border-radius: 6px;
+			background: var(--input-bg);
+			cursor: pointer;
+		}
+		input[type='color']:disabled {
+			opacity: 0.4;
+		}
+		.check {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			cursor: pointer;
+		}
+		.check input {
+			accent-color: var(--accent);
+			margin: 0;
+		}
+		.check.inline {
+			font-size: 11px;
+			color: var(--muted);
+		}
+
+		.seg {
+			display: flex;
+			flex: 1;
+			border: 1px solid var(--line);
+			border-radius: 8px;
+			padding: 2px;
+			gap: 2px;
+			background: var(--bg);
+		}
+		.seg button {
+			flex: 1;
+			border: 0;
+			border-radius: 6px;
+			padding: 5px 6px;
+			background: transparent;
+			white-space: nowrap;
+		}
+		.seg button.on {
+			background: var(--panel);
+			box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+			font-weight: 600;
+			color: var(--accent);
+		}
+
+		/* Images list */
+		.images {
+			display: flex;
+			flex-direction: column;
+			gap: 6px;
+		}
+		.img-row {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 4px;
+			border: 1px solid var(--line);
+			border-radius: 8px;
+		}
+		.img-row img {
+			width: 36px;
+			height: 36px;
+			object-fit: cover;
+			object-position: top;
+			border-radius: 4px;
+			background: var(--checker);
+			flex: none;
+		}
+		.img-meta {
+			flex: 1;
+			min-width: 0;
+		}
+		.img-name {
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			font-weight: 500;
+		}
+		.img-dims {
+			color: var(--muted);
+			font-size: 11px;
+			font-variant-numeric: tabular-nums;
+		}
+		.img-actions {
+			display: flex;
+			gap: 2px;
+		}
+
+		/* Edge presets */
+		.presets {
+			display: grid;
+			grid-template-columns: repeat(3, 1fr);
+			gap: 6px;
+		}
+		.preset {
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			gap: 4px;
+			padding: 8px 4px 6px;
+			font-size: 11px;
+			line-height: 1.1;
+		}
+		.preset svg {
+			width: 100%;
+			height: 22px;
+			overflow: hidden;
+			border-radius: 3px;
+		}
+		.preset svg path {
+			fill: var(--muted);
+		}
+		.preset.on {
+			border-color: var(--accent);
+			box-shadow: inset 0 0 0 1px var(--accent);
+			color: var(--accent);
+			font-weight: 600;
+		}
+		.preset.on svg path {
+			fill: var(--accent);
+		}
+
+		/* Gap swatches */
+		.swatches {
+			display: flex;
+			gap: 4px;
+			flex-wrap: wrap;
+		}
+		.swatch {
+			width: 22px;
+			height: 22px;
+			padding: 0;
+			border-radius: 50%;
+			border: 1px solid var(--line);
+			box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08);
+		}
+		.swatch.on {
+			outline: 2px solid var(--accent);
+			outline-offset: 1px;
+		}
+		.swatch.clear {
+			background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 8px 8px;
+		}
+
+		/* Cuts list */
+		.cuts {
+			display: flex;
+			flex-direction: column;
+			gap: 4px;
+		}
+		.cut {
+			display: flex;
+			align-items: center;
+			gap: 5px;
+			padding: 4px 6px;
+			border: 1px solid var(--line);
+			border-radius: 8px;
+			cursor: pointer;
+		}
+		.cut.sel {
+			border-color: var(--accent);
+			box-shadow: inset 0 0 0 1px var(--accent);
+		}
+		.cut-name {
+			width: 18px;
+			height: 18px;
+			border-radius: 50%;
+			background: var(--accent);
+			color: #fff;
+			font-size: 11px;
+			font-weight: 700;
+			display: grid;
+			place-items: center;
+			flex: none;
+		}
+		.cut input {
+			width: 62px;
+			text-align: right;
+			font-variant-numeric: tabular-nums;
+		}
+		.cut .to {
+			color: var(--muted);
+		}
+		.cut .removed {
+			flex: 1;
+			text-align: right;
+			color: var(--muted);
+			font-size: 11px;
+			font-variant-numeric: tabular-nums;
+			white-space: nowrap;
+		}
+
+		/* Main area ------------------------------------------------------------ */
+		main {
+			display: flex;
+			min-width: 0;
+			min-height: 0;
+		}
+		main.cols {
+			flex-direction: row;
+		}
+		main.rows {
+			flex-direction: column;
+		}
+		main > jagged-source-view,
+		main > jagged-result-view {
+			flex: 1 1 0;
+		}
+		main.cols > jagged-source-view {
+			border-right: 1px solid var(--line);
+		}
+		main.rows > jagged-source-view {
+			border-bottom: 1px solid var(--line);
+		}
+
+		.empty {
+			flex: 1;
+			display: grid;
+			place-items: center;
+			padding: 24px;
+			cursor: pointer;
+		}
+		.empty-card {
+			max-width: 420px;
+			text-align: center;
+			padding: 32px;
+			border: 2px dashed var(--line);
+			border-radius: 18px;
+			background: var(--panel);
+		}
+		.empty-card svg {
+			width: 96px;
+			height: 96px;
+			color: var(--muted);
+		}
+		.empty-card h2 {
+			margin: 8px 0 6px;
+			font-size: 20px;
+		}
+		.empty-card p {
+			margin: 0 0 18px;
+			color: var(--muted);
+			line-height: 1.5;
+		}
+		kbd {
+			font: inherit;
+			font-size: 11px;
+			border: 1px solid var(--line);
+			border-bottom-width: 2px;
+			border-radius: 4px;
+			padding: 0 4px;
+			margin: 0 1px;
+			background: var(--input-bg);
+		}
+
+		.drop-overlay {
+			position: fixed;
+			inset: 0;
+			display: grid;
+			place-items: center;
+			background: color-mix(in srgb, var(--accent) 18%, transparent);
+			border: 3px dashed var(--accent);
+			pointer-events: none;
+			z-index: 10;
+		}
+		.drop-overlay div {
+			background: var(--accent);
+			color: #fff;
+			font-size: 18px;
+			font-weight: 600;
+			padding: 12px 22px;
+			border-radius: 999px;
+		}
+		.toast {
+			position: fixed;
+			left: 50%;
+			bottom: 20px;
+			transform: translateX(-50%);
+			background: #111827;
+			color: #fff;
+			padding: 9px 16px;
+			border-radius: 999px;
+			box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+			z-index: 11;
+			max-width: calc(100vw - 32px);
+		}
+
+		@media (max-width: 820px) {
+			:host {
+				grid-template-columns: 1fr;
+				grid-template-rows: auto 80vh;
+				height: auto;
+				min-height: 100vh;
+			}
+			.sidebar {
+				border-right: 0;
+				border-bottom: 1px solid var(--line);
+				overflow: visible;
+				order: 2;
+			}
+			main {
+				order: 1;
+				flex-direction: column !important;
+				height: 80vh;
+			}
+		}
+	`;
+}
+
+customElements.define('jagged-app', JaggedApp);
