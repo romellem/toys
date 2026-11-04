@@ -129,6 +129,7 @@ class JaggedApp extends LitElement {
 		selectedCut: { state: true },
 		dragOver: { state: true },
 		toast: { state: true },
+		helpOpen: { state: true },
 		busy: { state: true },
 		exporting: { state: true }, // null | 'download' | 'copy'
 	};
@@ -141,6 +142,7 @@ class JaggedApp extends LitElement {
 		this.selectedCut = null;
 		this.dragOver = false;
 		this.toast = '';
+		this.helpOpen = false;
 		this.busy = false;
 		this.exporting = null;
 		this._scene = null;
@@ -152,11 +154,13 @@ class JaggedApp extends LitElement {
 		this._onDragOver = this._onDragOver.bind(this);
 		this._onDrop = this._onDrop.bind(this);
 		this._onKeyDown = this._onKeyDown.bind(this);
+		this._onPointerDownAnywhere = this._onPointerDownAnywhere.bind(this);
 	}
 
 	connectedCallback() {
 		super.connectedCallback();
 		window.addEventListener('keydown', this._onKeyDown);
+		window.addEventListener('pointerdown', this._onPointerDownAnywhere);
 		window.addEventListener('paste', this._onPaste);
 		window.addEventListener('dragover', this._onDragOver);
 		window.addEventListener('drop', this._onDrop);
@@ -165,6 +169,7 @@ class JaggedApp extends LitElement {
 	disconnectedCallback() {
 		super.disconnectedCallback();
 		window.removeEventListener('keydown', this._onKeyDown);
+		window.removeEventListener('pointerdown', this._onPointerDownAnywhere);
 		window.removeEventListener('paste', this._onPaste);
 		window.removeEventListener('dragover', this._onDragOver);
 		window.removeEventListener('drop', this._onDrop);
@@ -409,6 +414,10 @@ class JaggedApp extends LitElement {
 	 */
 	_onKeyDown(e) {
 		if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+		if (this.helpOpen && e.key === 'Escape') {
+			this.helpOpen = false;
+			return;
+		}
 		const scene = this._scene;
 		if (!scene || !this.selectedCut) return;
 		// Leave typing and native control keys alone (events are retargeted out
@@ -448,6 +457,16 @@ class JaggedApp extends LitElement {
 		}
 		e.preventDefault();
 		this._updateCut(cut.id, 'move', vals);
+	}
+
+	/** Closes the help panel when clicking anywhere outside it (or its button). */
+	_onPointerDownAnywhere(e) {
+		if (!this.helpOpen) return;
+		const path = e.composedPath();
+		const panel = this.renderRoot.querySelector('.help');
+		const button = this.renderRoot.querySelector('.help-btn');
+		if (path.includes(panel) || path.includes(button)) return;
+		this.helpOpen = false;
 	}
 
 	_removeCut(id) {
@@ -720,13 +739,17 @@ class JaggedApp extends LitElement {
 						/>`
 					: nothing}
 				</div>
-				<span class="tip">
-					Drag the red band in <b>Source</b> or the seam in <b>Result</b> to move a cut. Drag the band edges, or the
-					result's ${vert ? 'bottom' : 'right'} edge, to change how much is cut out.${s.fullBleed
-						? ''
-						: ` Drag the band's ${vert ? 'left and right' : 'top and bottom'} sides to set the insets.`}
-					Selected cut: <kbd>←↑↓→</kbd> nudge (<kbd>⇧</kbd> 10px), <kbd>⌫</kbd> delete.
-				</span>
+				<button
+					class="help-btn ${this.helpOpen ? 'on' : ''}"
+					title="How to use"
+					aria-label="How to use"
+					aria-expanded=${this.helpOpen ? 'true' : 'false'}
+					aria-controls="help"
+					@click=${() => (this.helpOpen = !this.helpOpen)}
+				>
+					?
+				</button>
+				${this.helpOpen ? this._renderHelp(vert) : nothing}
 			</div>
 			<div class="panes ${vert ? 'cols' : 'rows'}">
 				<jagged-source-view
@@ -745,6 +768,39 @@ class JaggedApp extends LitElement {
 					@cut-select=${onSelect}
 					@pane-resize=${this._onPaneResize}
 				></jagged-result-view>
+			</div>
+		`;
+	}
+
+	_renderHelp(vert) {
+		const s = this.settings;
+		return html`
+			<div class="help" id="help" role="dialog" aria-label="How to use jagged">
+				<div class="help-head">
+					<h3>How to use</h3>
+					<button class="icon" title="Close" aria-label="Close help" @click=${() => (this.helpOpen = false)}>✕</button>
+				</div>
+				<ul>
+					<li><b>Move a cut:</b> drag the red band in Source, or the seam in Result.</li>
+					<li>
+						<b>Cut more or less:</b> drag the band's ${vert ? 'top and bottom' : 'left and right'} edges, or the
+						Result's ${vert ? 'bottom' : 'right'} edge.
+					</li>
+					${s.fullBleed
+						? html`<li>
+								<b>Insets:</b> turn off <i>Full bleed</i> to keep the jagged edge away from the sides, then drag the
+								band's ${vert ? 'left and right' : 'top and bottom'} sides.
+							</li>`
+						: html`<li>
+								<b>Insets:</b> drag the band's ${vert ? 'left and right' : 'top and bottom'} sides, or drag the band
+								sideways.
+							</li>`}
+					<li>
+						<b>Keyboard</b> (selected cut): <kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> nudge 1px,
+						<kbd>⇧</kbd> + arrows 10px, <kbd>⌫</kbd> delete, <kbd>Esc</kbd> deselect.
+					</li>
+					<li><b>Add images:</b> paste (<kbd>⌘</kbd><kbd>V</kbd>) or drop files anywhere.</li>
+				</ul>
 			</div>
 		`;
 	}
@@ -1696,6 +1752,9 @@ class JaggedApp extends LitElement {
 			min-height: 0;
 		}
 		.toolbar {
+			/* Anchors the help panel, which drops down over the panes. */
+			position: relative;
+			z-index: 3;
 			display: flex;
 			flex-wrap: wrap;
 			align-items: center;
@@ -1809,17 +1868,59 @@ class JaggedApp extends LitElement {
 			-webkit-appearance: none;
 			margin: 0;
 		}
-		.tip {
-			flex: 1 1 260px;
+		.help-btn {
+			margin-left: auto;
+			width: 26px;
+			height: 26px;
+			padding: 0;
+			flex: none;
+			display: grid;
+			place-items: center;
+			border-radius: 50%;
+			font-weight: 700;
+			font-size: 13px;
 			color: var(--muted);
-			font-size: 12px;
-			line-height: 1.35;
-			min-width: 0;
-			margin-left: 4px;
 		}
-		.tip b {
-			color: var(--text);
+		.help-btn.on,
+		.help-btn:hover:not(:disabled) {
+			color: var(--accent);
+			border-color: var(--accent);
+		}
+		.help {
+			position: absolute;
+			top: calc(100% + 6px);
+			right: 12px;
+			z-index: 5;
+			width: min(380px, calc(100% - 24px));
+			padding: 10px 14px 12px;
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 10px;
+			box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
+			font-size: 12.5px;
+			line-height: 1.45;
+		}
+		.help-head {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			margin-bottom: 4px;
+		}
+		.help h3 {
+			margin: 0;
+			font-size: 13px;
+		}
+		.help ul {
+			margin: 0;
+			padding-left: 18px;
+			display: grid;
+			gap: 5px;
+		}
+		.help b {
 			font-weight: 600;
+		}
+		.help li::marker {
+			color: var(--muted);
 		}
 		.panes {
 			flex: 1;
@@ -1956,9 +2057,6 @@ class JaggedApp extends LitElement {
 			}
 			.panes {
 				flex-direction: column !important;
-			}
-			.tip {
-				display: none;
 			}
 		}
 	`;
