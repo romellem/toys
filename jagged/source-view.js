@@ -8,8 +8,7 @@ export class JaggedSourceView extends LitElement {
 	static properties = {
 		scene: { attribute: false },
 		selectedId: { attribute: false },
-		zoom: { attribute: false }, // 'fit' | 'full'
-		_box: { state: true },
+		z: { attribute: false }, // zoom factor, chosen by the app
 		_dragging: { state: true },
 	};
 
@@ -110,8 +109,7 @@ export class JaggedSourceView extends LitElement {
 		super();
 		this.scene = null;
 		this.selectedId = null;
-		this.zoom = 'fit';
-		this._box = { w: 0, h: 0 };
+		this.z = 0.1;
 		this._dragging = null;
 		this._z = 1;
 	}
@@ -138,17 +136,12 @@ export class JaggedSourceView extends LitElement {
 		const scroller = this.renderRoot.querySelector('.scroller');
 		if (!scroller) return;
 		this._ro?.disconnect();
+		// Report the space available for the image; the app picks the zoom.
 		this._ro = new ResizeObserver(() => {
-			this._box = { w: scroller.clientWidth, h: scroller.clientHeight };
+			const detail = { pane: 'source', w: Math.max(1, scroller.clientWidth - 32), h: Math.max(1, scroller.clientHeight - 32) };
+			this.dispatchEvent(new CustomEvent('pane-resize', { detail, bubbles: true, composed: true }));
 		});
 		this._ro.observe(scroller);
-	}
-
-	_computeZoom(W, H) {
-		const bw = Math.max(40, this._box.w - 32);
-		const bh = Math.max(40, this._box.h - 32);
-		if (this.zoom === 'full') return 1;
-		return Math.min(bw / W, bh / H, 1);
 	}
 
 	render() {
@@ -156,14 +149,13 @@ export class JaggedSourceView extends LitElement {
 		if (!sc) return nothing;
 		const { stack, layout } = sc;
 		const [W, H] = toXY(stack, layout.cross, layout.length);
-		const z = this._computeZoom(W, H);
+		const z = this.z;
 		this._z = z;
 
 		return html`
 			<div class="bar">
 				<span class="title">Source</span>
 				<span class="meta">${W.toLocaleString()} × ${H.toLocaleString()} px</span>
-				<span class="zoom-pct" title="Zoom">${Math.round(z * 100)}%</span>
 			</div>
 			<div class="scroller">
 				<div class="stage" style="width:${W * z}px;height:${H * z}px">

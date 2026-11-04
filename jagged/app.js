@@ -40,8 +40,14 @@ const DEFAULTS = {
 	format: 'png',
 	quality: 92,
 	exportScale: 1,
-	zoom: 'fit', // 'fit' | 'full'
+	zoom: 'fit', // 'fit' | 'custom'
+	customZoom: 100, // percent, used when zoom is 'custom'
 };
+
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 200;
+// Room the result pane keeps for its "drag to resize" handle.
+const RESULT_HANDLE = 22;
 
 const SWATCHES = ['#ffffff', '#e9ecef', '#adb5bd', '#343a40', '#000000'];
 
@@ -52,6 +58,13 @@ function loadSettings() {
 		for (const key of Object.keys(DEFAULTS)) {
 			if (key in saved && typeof saved[key] === typeof DEFAULTS[key]) out[key] = saved[key];
 		}
+		// Older versions stored 'full' for 100%.
+		if (out.zoom === 'full') {
+			out.zoom = 'custom';
+			out.customZoom = 100;
+		}
+		if (out.zoom !== 'custom') out.zoom = 'fit';
+		out.customZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(out.customZoom) || 100));
 		return out;
 	} catch {
 		return { ...DEFAULTS };
@@ -109,6 +122,8 @@ class JaggedApp extends LitElement {
 		this.toast = '';
 		this.busy = false;
 		this._scene = null;
+		// Space available in each pane, reported by the panes themselves.
+		this._paneBox = { source: null, result: null };
 		// Once the user edits cuts we stop replacing them with defaults.
 		this._cutsTouched = false;
 		this._onPaste = this._onPaste.bind(this);
@@ -413,9 +428,57 @@ class JaggedApp extends LitElement {
 		}
 	}
 
+	// --- Zoom ----------------------------------------------------------------
+
+	_onPaneResize(e) {
+		const { pane, w, h } = e.detail;
+		const prev = this._paneBox[pane];
+		if (prev && prev.w === w && prev.h === h) return;
+		this._paneBox = { ...this._paneBox, [pane]: { w, h } };
+		this.requestUpdate();
+	}
+
+	/**
+	 * One zoom factor for both panes so the source and the result are drawn at
+	 * the same scale. "Shrink to fit" picks the largest zoom (up to 100%) at
+	 * which both fit; "custom" uses the typed percentage.
+	 */
+	_zoomFor(scene) {
+		const s = this.settings;
+		if (s.zoom === 'custom') return clamp(s.customZoom, MIN_ZOOM, MAX_ZOOM) / 100;
+		const { source, result } = this._paneBox;
+		// Panes haven't measured themselves yet: start small rather than huge.
+		if (!source || !result) return 0.1;
+		const vert = scene.stack === 'vertical';
+		const [sw, sh] = vert ? [scene.layout.cross, scene.layout.length] : [scene.layout.length, scene.layout.cross];
+		const rw = Math.max(1, result.w - (vert ? 0 : RESULT_HANDLE));
+		const rh = Math.max(1, result.h - (vert ? RESULT_HANDLE : 0));
+		const z = Math.min(1, source.w / sw, source.h / sh, rw / scene.outWidth, rh / scene.outHeight);
+		return Math.max(MIN_ZOOM / 100, z);
+	}
+
+	_setZoomPercent(raw) {
+		const n = Number(raw);
+		if (Number.isFinite(n) && String(raw).trim() !== '') {
+			this._patch({ zoom: 'custom', customZoom: clamp(Math.round(n), MIN_ZOOM, MAX_ZOOM) });
+		}
+		// Always re-render so the field shows the clamped/actual value.
+		this.requestUpdate();
+	}
+
+	_onZoomKey(e) {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			e.target.blur();
+		} else if (e.key === 'Escape') {
+			e.target.value = e.target.defaultValue;
+			e.target.blur();
+		}
+	}
+
 	// --- Render --------------------------------------------------------------
 
-	_range(label, key, min, max, { step = 1, unit = 'px', onSet } = {}) {
+	_range(label, key, min, max, { step = 1, unit = 'px', onSet, title = '' } = {}) {
 		const v = this.settings[key];
 		const set = (raw) => {
 			const n = Number(raw);
@@ -427,7 +490,7 @@ class JaggedApp extends LitElement {
 			this.requestUpdate();
 		};
 		return html`
-			<div class="row">
+			<div class="row" title=${title}>
 				<span class="lbl">${label}</span>
 				<input
 					type="range"
@@ -505,17 +568,34 @@ class JaggedApp extends LitElement {
 		const s = this.settings;
 		const vert = scene.stack === 'vertical';
 		const onSelect = (e) => (this.selectedCut = e.detail.id);
+		const z = this._zoomFor(scene);
+		const pct = String(Math.max(MIN_ZOOM, Math.round(z * 100)));
 		return html`
 			<div class="toolbar">
 				${this._seg(
 					[
 						['fit', 'Shrink to fit', 'Shrink the images so they fit in the window'],
-						['full', 'Full size', 'Show the images at full size and scroll around them'],
+						['custom', 'Custom zoom', 'Use the zoom typed in the box'],
 					],
 					s.zoom,
 					(v) => this._patch({ zoom: v }),
 					'zoom',
 				)}
+				<label class="zoom-field ${s.zoom === 'custom' ? 'on' : ''}" title="Zoom: type a value from ${MIN_ZOOM}% to ${MAX_ZOOM}%">
+					<input
+						type="number"
+						inputmode="numeric"
+						min=${MIN_ZOOM}
+						max=${MAX_ZOOM}
+						step="1"
+						aria-label="Zoom percent"
+						.value=${live(pct)}
+						.defaultValue=${pct}
+						@focus=${(e) => e.target.select()}
+						@keydown=${this._onZoomKey}
+						@change=${(e) => this._setZoomPercent(e.target.value)}
+					/><span>%</span>
+				</label>
 				<span class="tip">
 					Drag the red band in <b>Source</b> or the seam in <b>Result</b> to move a cut. Drag the band edges, or the
 					result's ${vert ? 'bottom' : 'right'} edge, to change how much is cut out.
@@ -525,16 +605,18 @@ class JaggedApp extends LitElement {
 				<jagged-source-view
 					.scene=${scene}
 					.selectedId=${this.selectedCut}
-					.zoom=${s.zoom}
+					.z=${z}
 					@cut-change=${this._onCutChange}
 					@cut-select=${onSelect}
+					@pane-resize=${this._onPaneResize}
 				></jagged-source-view>
 				<jagged-result-view
 					.scene=${scene}
 					.selectedId=${this.selectedCut}
-					.zoom=${s.zoom}
+					.z=${z}
 					@cut-change=${this._onCutChange}
 					@cut-select=${onSelect}
+					@pane-resize=${this._onPaneResize}
 				></jagged-result-view>
 			</div>
 		`;
@@ -707,7 +789,7 @@ class JaggedApp extends LitElement {
 				${cuts.length
 					? html`
 							<div class="row" title="Changing this grows or shrinks the selected cut">
-								<span class="lbl">Output ${vert ? 'height' : 'width'}</span>
+								<span class="lbl">Output</span>
 								<span class="num wide">
 									<input
 										type="number"
@@ -716,6 +798,7 @@ class JaggedApp extends LitElement {
 										@change=${(e) => this._setOutputLength(Number(e.target.value))}
 									/><span class="unit">px</span>
 								</span>
+								<span class="hint">${vert ? 'tall' : 'wide'}</span>
 							</div>
 						`
 					: nothing}
@@ -750,8 +833,8 @@ class JaggedApp extends LitElement {
 						? html`<button class="small" title="New random edge" @click=${this._reroll}>🎲 Re-tear</button>`
 						: nothing}
 				</div>
-				${this._range('Tooth width', 'period', 4, 240, { onSet: (v) => custom({ period: v }) })}
-				${this._range('Tooth depth', 'depth', 0, 120, { onSet: (v) => custom({ depth: v }) })}
+				${this._range('Width', 'period', 4, 240, { onSet: (v) => custom({ period: v }), title: 'Width of each tooth' })}
+				${this._range('Depth', 'depth', 0, 120, { onSet: (v) => custom({ depth: v }), title: 'How far each tooth reaches' })}
 			</section>
 		`;
 	}
@@ -906,6 +989,7 @@ class JaggedApp extends LitElement {
 		.sidebar {
 			display: flex;
 			flex-direction: column;
+			min-width: 0;
 			min-height: 0;
 			background: var(--panel);
 			border-right: 1px solid var(--line);
@@ -1047,6 +1131,7 @@ class JaggedApp extends LitElement {
 		}
 		.btn-row {
 			display: flex;
+			flex-wrap: wrap;
 			gap: 8px;
 		}
 		.btn-row.center {
@@ -1139,11 +1224,14 @@ class JaggedApp extends LitElement {
 		}
 		.seg button {
 			flex: 1;
+			min-width: 0;
 			border: 0;
 			border-radius: 6px;
 			padding: 3px 6px;
 			background: transparent;
 			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
 		}
 		.seg button.on {
 			background: var(--panel);
@@ -1276,7 +1364,9 @@ class JaggedApp extends LitElement {
 			flex: none;
 		}
 		.cut input {
+			flex: 0 1 64px;
 			width: 64px;
+			min-width: 44px;
 			text-align: right;
 			font-variant-numeric: tabular-nums;
 		}
@@ -1332,8 +1422,9 @@ class JaggedApp extends LitElement {
 		}
 		.toolbar {
 			display: flex;
+			flex-wrap: wrap;
 			align-items: center;
-			gap: 14px;
+			gap: 8px 10px;
 			padding: 8px 12px;
 			border-bottom: 1px solid var(--line);
 			background: var(--panel);
@@ -1343,13 +1434,53 @@ class JaggedApp extends LitElement {
 			flex: none;
 		}
 		.seg.zoom button {
-			padding: 4px 12px;
+			padding: 4px 10px;
+		}
+		.zoom-field {
+			display: inline-flex;
+			align-items: center;
+			flex: none;
+			height: 28px;
+			padding: 0 8px 0 2px;
+			border: 1px solid var(--line);
+			border-radius: 8px;
+			background: var(--input-bg);
+			color: var(--muted);
+			cursor: text;
+		}
+		.zoom-field.on {
+			border-color: var(--accent);
+			color: var(--text);
+		}
+		.zoom-field:focus-within {
+			border-color: var(--accent);
+			box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+		}
+		.zoom-field input {
+			width: 44px;
+			height: 26px;
+			border: 0;
+			background: transparent;
+			padding: 0 2px;
+			text-align: right;
+			font-weight: 600;
+			color: inherit;
+			outline: none;
+			-moz-appearance: textfield;
+			appearance: textfield;
+		}
+		.zoom-field input::-webkit-inner-spin-button,
+		.zoom-field input::-webkit-outer-spin-button {
+			-webkit-appearance: none;
+			margin: 0;
 		}
 		.tip {
+			flex: 1 1 260px;
 			color: var(--muted);
 			font-size: 12px;
 			line-height: 1.35;
 			min-width: 0;
+			margin-left: 4px;
 		}
 		.tip b {
 			color: var(--text);
@@ -1449,13 +1580,33 @@ class JaggedApp extends LitElement {
 			max-width: calc(100vw - 32px);
 		}
 
-		/* Phones: stack the columns and let the page scroll. */
+		/* Phones: stack the columns and let the page scroll. Works down to 320px. */
 		@media (max-width: 760px) {
 			.app {
-				grid-template-columns: 1fr;
+				/* minmax(0, ...) so long content (file names etc.) can't widen the page. */
+				grid-template-columns: minmax(0, 1fr);
 				grid-template-rows: 85vh auto;
+				grid-template-rows: 85svh auto;
 				height: auto;
 				overflow: visible;
+			}
+			section,
+			.export,
+			.brand {
+				padding-left: 12px;
+				padding-right: 12px;
+			}
+			.toolbar {
+				padding: 8px;
+			}
+			.lbl {
+				width: 68px;
+			}
+			.empty {
+				padding: 12px;
+			}
+			.empty-card {
+				padding: 20px 14px;
 			}
 			.workspace {
 				order: 1;

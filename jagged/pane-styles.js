@@ -31,15 +31,6 @@ export const paneStyles = css`
 		flex: 1;
 		min-width: 0;
 	}
-	.zoom-pct {
-		flex: none;
-		color: var(--muted);
-		font-size: 11px;
-		font-variant-numeric: tabular-nums;
-		border: 1px solid var(--line);
-		border-radius: 999px;
-		padding: 1px 7px;
-	}
 	.scroller {
 		flex: 1;
 		min-height: 0;

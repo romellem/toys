@@ -11,8 +11,7 @@ export class JaggedResultView extends LitElement {
 	static properties = {
 		scene: { attribute: false },
 		selectedId: { attribute: false },
-		zoom: { attribute: false }, // 'fit' | 'full'
-		_box: { state: true },
+		z: { attribute: false }, // zoom factor, chosen by the app
 		_dragging: { state: true },
 	};
 
@@ -134,8 +133,7 @@ export class JaggedResultView extends LitElement {
 		super();
 		this.scene = null;
 		this.selectedId = null;
-		this.zoom = 'fit';
-		this._box = { w: 0, h: 0 };
+		this.z = 0.1;
 		this._dragging = null;
 		this._z = 1;
 		this._raf = 0;
@@ -161,19 +159,12 @@ export class JaggedResultView extends LitElement {
 		const scroller = this.renderRoot.querySelector('.scroller');
 		if (!scroller) return;
 		this._ro?.disconnect();
+		// Report the space available for the image; the app picks the zoom.
 		this._ro = new ResizeObserver(() => {
-			this._box = { w: scroller.clientWidth, h: scroller.clientHeight };
+			const detail = { pane: 'result', w: Math.max(1, scroller.clientWidth - 32), h: Math.max(1, scroller.clientHeight - 32) };
+			this.dispatchEvent(new CustomEvent('pane-resize', { detail, bubbles: true, composed: true }));
 		});
 		this._ro.observe(scroller);
-	}
-
-	_computeZoom(W, H) {
-		// Leave room for the resize handle on the far edge.
-		const vert = this.scene.stack === 'vertical';
-		const bw = Math.max(40, this._box.w - 32 - (vert ? 0 : 22));
-		const bh = Math.max(40, this._box.h - 32 - (vert ? 22 : 0));
-		if (this.zoom === 'full') return 1;
-		return Math.min(bw / W, bh / H, 1);
 	}
 
 	updated(changed) {
@@ -207,7 +198,7 @@ export class JaggedResultView extends LitElement {
 		if (!sc) return nothing;
 		const W = sc.outWidth;
 		const H = sc.outHeight;
-		const z = this._computeZoom(W, H);
+		const z = this.z;
 		this._z = z;
 		const vert = sc.stack === 'vertical';
 		const removed = sc.layout.length - sc.outLength;
@@ -220,7 +211,6 @@ export class JaggedResultView extends LitElement {
 						? ` · ${removed >= 0 ? '−' : '+'}${Math.abs(removed).toLocaleString()} px`
 						: ''}</span
 				>
-				<span class="zoom-pct" title="Zoom">${Math.round(z * 100)}%</span>
 			</div>
 			<div class="scroller">
 				<div class="frame" style=${vert ? 'padding-bottom:22px' : 'padding-right:22px'}>
